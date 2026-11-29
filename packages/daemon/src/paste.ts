@@ -20,9 +20,10 @@ import { NO_ACTIVE_DOC_HINT, authorOf, type Session, type Sessions } from './ses
 import type { AgentSteps } from './agent-undo.js';
 import type { DocStore } from './store.js';
 import { FigmaImportError, figmaBufferBase64, importFigma, type FigmaReport } from './paste/figma.js';
+import { LakarImportError, importLakar, type LakarReport } from './paste/lakar.js';
 import { PenImportError, importPen, type PenReport } from './paste/pen.js';
 
-export const PASTE_KINDS = ['svg', 'html', 'figma', 'pen'] as const;
+export const PASTE_KINDS = ['svg', 'html', 'figma', 'pen', 'lakar'] as const;
 export type PasteKind = (typeof PASTE_KINDS)[number];
 /** Panjang `content` maksimum (karakter; envelope figma base64 bisa besar). */
 export const PASTE_CONTENT_MAX = 8_000_000;
@@ -32,6 +33,7 @@ export const PASTE_DEFAULT_DESCRIPTION = 'Paste SVG';
 export const PASTE_HTML_DESCRIPTION = 'Paste HTML';
 export const PASTE_FIGMA_DESCRIPTION = 'Paste Figma layers';
 export const PASTE_PEN_DESCRIPTION = 'Paste layers';
+export const PASTE_LAKAR_DESCRIPTION = 'Paste layers';
 export const PASTE_DESCRIPTION_MAX = 200;
 /** Lebar viewport HTML maksimum dan default (tujuan tanpa lebar angka). */
 export const PASTE_WIDTH_MAX = 4096;
@@ -57,14 +59,15 @@ const PasteBody = z
   })
   .strict();
 export type PasteBody = z.infer<typeof PasteBody>;
-const PASTE_HINT = `kirim {content: '<svg …>' atau HTML, parentId: ID board/frame, x?, y?, name?, description?, kind?: 'svg'|'html', width?} (content maks ${PASTE_CONTENT_MAX} karakter)`;
+const PASTE_HINT = `kirim {content: '<svg …>' atau HTML, parentId: ID board/frame, x?, y?, name?, description?, kind?: 'svg'|'html'|'figma'|'pen'|'lakar', width?} (content maks ${PASTE_CONTENT_MAX} karakter)`;
 const SVG_HINT = 'content harus dokumen SVG utuh berakar <svg> berisi path/rect/circle/ellipse/line/polyline/polygon';
 const HTML_HINT = 'content harus potongan HTML dengan elemen atau teks yang terlihat (skrip tidak dijalankan, jaringan diblokir)';
 const FIGMA_HINT = 'content harus HTML clipboard Figma (span data-buffer base64 fig-kiwi) atau base64 buffer x-figma-design';
 const PEN_HINT = 'content harus JSON pohon node .pen (objek/array dengan properti type)';
+const LAKAR_HINT = 'content harus envelope clipboard Lakar {"$lakar":1,"nodes":[…]}';
 
 export type SvgPasteReport = { kind: 'svg'; paths: number; kept: KeptAttr[]; dropped: PasteDropped[] };
-export type PasteReport = SvgPasteReport | HtmlReport | FigmaReport | PenReport;
+export type PasteReport = SvgPasteReport | HtmlReport | FigmaReport | PenReport | LakarReport;
 
 /** Port render HTML terisolasi (ChromiumRenderer.snapshotHtml); tidak ada → paste HTML `RENDER_FAILED`. */
 export type HtmlSnapshotter = { snapshotHtml(html: string, opts: { width: number }): Promise<HtmlSnapshot> };
@@ -170,12 +173,14 @@ function pasteParent(doc: LakarDocument | undefined, slug: string, parentId: str
 
 /** Impor sesuai `kind` (HTML: render terisolasi di luar kunci dokumen; figma/pen: decode murni tanpa render). */
 async function importContent(opts: PasteRoutesOptions, slug: string, body: PasteBody, onMissing: () => LakarError): Promise<Imported> {
-  if (body.kind === 'figma' || body.kind === 'pen') {
+  if (body.kind === 'figma' || body.kind === 'pen' || body.kind === 'lakar') {
     try {
       const imported =
         body.kind === 'figma'
           ? importFigma(figmaBufferBase64(body.content) ?? body.content, body.name !== undefined ? { name: body.name } : {})
-          : importPen(body.content, body.name !== undefined ? { name: body.name } : {});
+          : body.kind === 'pen'
+            ? importPen(body.content, body.name !== undefined ? { name: body.name } : {})
+            : importLakar(body.content, body.name !== undefined ? { name: body.name } : {});
       const n = countNodes(imported.node);
       if (n > OPS_MAX) {
         throw new LakarError('SCHEMA_INVALID', `clipboard ${body.kind} menghasilkan ${n} layer; maks ${OPS_MAX} per paste`, { hint: 'paste seleksi yang lebih kecil' });
@@ -185,7 +190,8 @@ async function importContent(opts: PasteRoutesOptions, slug: string, body: Paste
       if (e instanceof LakarError) throw e;
       if (e instanceof FigmaImportError) throw new LakarError('SCHEMA_INVALID', e.message, { hint: FIGMA_HINT });
       if (e instanceof PenImportError) throw new LakarError('SCHEMA_INVALID', e.message, { hint: PEN_HINT });
-      if (e instanceof Error) throw new LakarError('SCHEMA_INVALID', `decode clipboard ${body.kind} gagal: ${e.message}`, { hint: body.kind === 'figma' ? FIGMA_HINT : PEN_HINT });
+      if (e instanceof LakarImportError) throw new LakarError('SCHEMA_INVALID', e.message, { hint: LAKAR_HINT });
+      if (e instanceof Error) throw new LakarError('SCHEMA_INVALID', `decode clipboard ${body.kind} gagal: ${e.message}`, { hint: body.kind === 'figma' ? FIGMA_HINT : body.kind === 'lakar' ? LAKAR_HINT : PEN_HINT });
       throw e;
     }
   }
@@ -234,7 +240,7 @@ async function commitPaste(opts: PasteRoutesOptions, slug: string, body: PasteBo
   const imported = await importContent(opts, slug, body, onMissing);
   const description =
     body.description ??
-    (body.kind === 'figma' ? PASTE_FIGMA_DESCRIPTION : body.kind === 'pen' ? PASTE_PEN_DESCRIPTION : (body.kind ?? 'svg') === 'html' ? PASTE_HTML_DESCRIPTION : PASTE_DEFAULT_DESCRIPTION);
+    (body.kind === 'figma' ? PASTE_FIGMA_DESCRIPTION : body.kind === 'pen' || body.kind === 'lakar' ? PASTE_LAKAR_DESCRIPTION : (body.kind ?? 'svg') === 'html' ? PASTE_HTML_DESCRIPTION : PASTE_DEFAULT_DESCRIPTION);
   // Slug room: ops hasil import di-commit ke sequencer; refs/created/inverse dari ack broadcast.
   const room = opts.rooms?.get(slug);
   if (room) {

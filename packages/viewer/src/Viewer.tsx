@@ -67,6 +67,7 @@ import {
   selectionAfter,
   shortcutAction,
   siblingIdOf,
+  swapFillOps,
   textStyleOps,
   topMost,
   viewShortcut,
@@ -81,7 +82,7 @@ import { attachSelectionReporter } from './selectionSync';
 import { lastAgentLabel, pruneSelection, shareBadgeText, undoSkippedFor } from './liveChanges';
 import { UndoSkippedToast, type UndoSkipped } from './UndoSkippedToast';
 import { PasteToast, type PasteToastState } from './PasteToast';
-import { canUndoPaste, clipboardPaste, pasteTarget } from './paste';
+import { canUndoPaste, clipboardPaste, isLakarPropsJson, lakarEnvelope, lakarPropsEnvelope, pasteTarget } from './paste';
 import { ImportUrlDialog } from './ImportUrlDialog';
 import { importToastTitle } from './importUrl';
 import { activityHub, editChange, goneReason, harnessLabel, revChange, sessionsForSlug, slugAppeared, whoOf, type StreamEvent } from './activity';
@@ -1032,7 +1033,7 @@ export function Viewer({ slug }: { slug: string }) {
   /** Entri undo milik paste yang toast-nya tampil ("Undo paste" hanya bila entri ini masih teratas). */
   const pasteEntry = useRef<unknown>(undefined);
   const pasteContent = useCallback(
-    (content: string, kind: 'svg' | 'html' | 'figma' | 'pen', name?: string) => {
+    (content: string, kind: 'svg' | 'html' | 'figma' | 'pen' | 'lakar', name?: string, at?: { parentId: string; x?: number; y?: number }, after?: () => void) => {
       const d = docRef.current;
       if (!editableRef.current || !d) return;
       // Satu tulis viewer sekaligus: paste tidak dibuang diam-diam (preventDefault sudah dipanggil).
@@ -1040,13 +1041,13 @@ export function Viewer({ slug }: { slug: string }) {
         setToast('Another edit is still saving. Paste again in a moment.');
         return;
       }
-      const target = pasteTarget(d, selectionRef.current);
+      const target = at ? { parentId: at.parentId } : pasteTarget(d, selectionRef.current);
       if ('error' in target) {
         setToast(target.error);
         return;
       }
       editing.current++;
-      api.paste(slug, { content, parentId: target.parentId, ...(kind !== 'svg' ? { kind } : {}), ...(name ? { name } : {}) }).then(
+      api.paste(slug, { content, parentId: target.parentId, ...(kind !== 'svg' ? { kind } : {}), ...(name ? { name } : {}), ...(at?.x !== undefined ? { x: at.x } : {}), ...(at?.y !== undefined ? { y: at.y } : {}) }).then(
         (r) => {
           editing.current--;
           setStacks(recordCommit(stacks.current, r.inverse, kind === 'html' ? 'Paste HTML' : kind === 'svg' ? 'Paste SVG' : 'Paste layers', Date.now()));
@@ -1055,6 +1056,7 @@ export function Viewer({ slug }: { slug: string }) {
           setSelectedId(r.nodeId);
           loadDoc(true);
           setPasteToast({ key: Date.now(), report: r.report, layer: r.created.find((c) => c.id === r.nodeId)?.name ?? name ?? (kind === 'html' ? 'HTML' : kind === 'svg' ? 'SVG' : 'layers'), nodeId: r.nodeId });
+          after?.();
         },
         (e) => {
           editing.current--;
@@ -1106,11 +1108,20 @@ export function Viewer({ slug }: { slug: string }) {
       // OpenPencil menulis buffer Kiwi di MIME kustom `application/x-figma-design` (getData → string mentah).
       const tool = dt.types?.includes?.('application/x-figma-design') ? dt.getData('application/x-figma-design') : undefined;
       const pick = clipboardPaste({ files: [...dt.files], text: dt.getData('text/plain'), html: dt.getData('text/html'), toolBuffer: tool || undefined });
-      if (!pick) return;
+      if (!pick) {
+        // Cadangan clipboard internal: OS clipboard menolak tulis saat copy — paste tetap jalan di jendela ini.
+        if (internalClip.current) {
+          e.preventDefault();
+          pasteContent(internalClip.current, 'lakar');
+        }
+        return;
+      }
+      internalClip.current = undefined;
       e.preventDefault();
       if ('html' in pick) pasteContent(pick.html, 'html');
       else if ('figma' in pick) pasteContent(pick.figma, 'figma');
       else if ('pen' in pick) pasteContent(pick.pen, 'pen');
+      else if ('lakar' in pick) pasteContent(pick.lakar, 'lakar');
       else if ('text' in pick) pasteContent(pick.text, 'svg');
       else
         void pick.file.text().then(
@@ -1274,6 +1285,192 @@ export function Viewer({ slug }: { slug: string }) {
     },
     [slug],
   );
+  /** Clipboard internal saat navigator.clipboard menolak tulis (fokus/izin) — dipakai event paste sebagai cadangan. */
+  const internalClip = useRef<string | undefined>(undefined);
+  /**
+   * Ctrl/⌘+C / Ctrl/⌘+X (spec-clipboard-internal): pohon node terseleksi → envelope `{"$lakar":1,"nodes":[…]}`
+   * di text/plain, plus image/png untuk seleksi tunggal (aplikasi lain menerima gambarnya). Cut = copy + delete.
+   */
+  const copySelection = useCallback(
+    (cut: boolean) => {
+      const d = docRef.current;
+      const ids = selectionRef.current;
+      if (!d || !ids.length) return;
+      const nodes = ids.map((id) => findNode(d, id)).filter((n): n is RawNode => !!n);
+      if (!nodes.length) return;
+      const text = lakarEnvelope(nodes);
+      const write = async () => {
+        const items: Record<string, Blob> = { 'text/plain': new Blob([text], { type: 'text/plain' }) };
+        try {
+          // PNG hanya untuk satu node terpilih (aturan yang sama dengan Copy as PNG).
+          if (ids.length === 1 && !ids[0]!.includes('/')) {
+            const index = indexGeo(sceneRef.current?.() ?? []);
+            const node = index.get(ids[0]!);
+            if (node) {
+              let board = node;
+              while (board.parentId) {
+                const parent = index.get(board.parentId);
+                if (!parent) break;
+                board = parent;
+              }
+              const { blob } = await api.exportPng(slug, board.id, 2, node.id === board.id ? undefined : node.id);
+              items['image/png'] = blob;
+            }
+          }
+        } catch {
+          // PNG opsional — gagal ekspor tidak membatalkan copy.
+        }
+        try {
+          await navigator.clipboard.write([new ClipboardItem(items)]);
+          internalClip.current = undefined;
+        } catch {
+          try {
+            await navigator.clipboard.writeText(text);
+            internalClip.current = undefined;
+          } catch {
+            internalClip.current = text;
+          }
+        }
+        if (cut) {
+          const plan = planAction('delete', sceneRef.current?.() ?? [], ids);
+          if (plan && !('error' in plan)) void runPlan(plan, true);
+        } else setToastState({ message: `Copied ${nodes.length} layer${nodes.length === 1 ? '' : 's'}`, kind: 'info' });
+      };
+      void write();
+    },
+    [slug, runPlan],
+  );
+  /** Cadangan properti saat clipboard OS menolak tulis (hanya dipakai pasteProps). */
+  const internalPropsClip = useRef<string | undefined>(undefined);
+  /** Properti yang dibawa copy/paste properties (Ctrl/⌘+Alt+C/V, paritas Figma: tampilan, bukan layout/ukuran). */
+  const PROP_KEYS = ['fills', 'stroke', 'shadows', 'blur', 'backdropBlur', 'opacity', 'radius'] as const;
+  /** Ctrl/⌘+Alt+C: salin properti tampilan node primer → envelope $lakarProps di text/plain. */
+  const copyProps = useCallback(() => {
+    const d = docRef.current;
+    const id = selectionRef.current[selectionRef.current.length - 1];
+    const n = d && id ? findNode(d, id) : undefined;
+    if (!n) return;
+    const props: Record<string, unknown> = {};
+    for (const k of PROP_KEYS) if (n[k] !== undefined) props[k] = n[k];
+    const text = lakarPropsEnvelope(props);
+    void navigator.clipboard
+      .write([new ClipboardItem({ 'text/plain': new Blob([text], { type: 'text/plain' }) })])
+      .then(() => {
+        internalPropsClip.current = undefined;
+        setToastState({ message: 'Copied properties', kind: 'info' });
+      })
+      .catch(() =>
+        navigator.clipboard.writeText(text).then(
+          () => {
+            internalPropsClip.current = undefined;
+            setToastState({ message: 'Copied properties', kind: 'info' });
+          },
+          () => {
+            internalPropsClip.current = text;
+            setToastState({ message: 'Copied properties (internal clipboard)', kind: 'info' });
+          },
+        ),
+      );
+  }, []);
+  /** Baca teks clipboard (cadangan internal lebih dulu; readText bisa ditolak izinnya). */
+  const readClipboardText = useCallback(async (): Promise<string | undefined> => {
+    try {
+      const t = await navigator.clipboard.readText();
+      if (t) return t;
+    } catch {
+      // Izin baca clipboard ditolak — coba cadangan internal.
+    }
+    return internalPropsClip.current ?? internalClip.current;
+  }, []);
+  /** Ctrl/⌘+Alt+V: tempel properti tampilan sebagai op `update` pada tiap node terseleksi. */
+  const pasteProps = useCallback(async () => {
+    const text = await readClipboardText();
+    const props = isLakarPropsJson(text);
+    if (!props) {
+      setToast('No copied properties to paste.');
+      return;
+    }
+    const ops = selectionRef.current.filter((id) => !id.includes('/')).map((id) => ({ op: 'update' as const, id, patch: { ...props } }));
+    if (!ops.length) return;
+    void runPlan({ ops, label: 'Paste properties' }, false);
+  }, [runPlan, setToast]);
+  /** Baca clipboard OS sebagai pick paste (event paste tidak ada untuk Ctrl/⌘+Shift+V/R). */
+  const readClipboardPick = useCallback(async (): Promise<Exclude<ReturnType<typeof clipboardPaste>, { file: unknown }> | undefined> => {
+    if (internalClip.current) return { lakar: internalClip.current };
+    try {
+      const items = await navigator.clipboard.read();
+      for (const it of items) {
+        const text = it.types.includes('text/plain') ? await (await it.getType('text/plain')).text() : undefined;
+        const html = it.types.includes('text/html') ? await (await it.getType('text/html')).text() : undefined;
+        const pick = clipboardPaste({ files: [], text, html });
+        if (pick && !('file' in pick)) return pick;
+      }
+    } catch {
+      // navigator.clipboard.read tidak tersedia/ditolak — coba readText.
+    }
+    try {
+      const pick = clipboardPaste({ files: [], text: await navigator.clipboard.readText(), html: undefined });
+      if (pick && !('file' in pick)) return pick;
+    } catch {
+      // Ditolak.
+    }
+    return undefined;
+  }, []);
+  /**
+   * Ctrl/⌘+Shift+V (paste over) dan Ctrl/⌘+Shift+R (paste to replace), paritas Figma:
+   * - over: isi clipboard ditempel di parent seleksi primer, dipusatkan pada bbox seleksi
+   *   (ukuran akar hanya diketahui dari envelope lakar; selain itu pojok kiri atas seleksi).
+   * - replace: tempel di posisi seleksi primer, lalu hapus seleksi lama (paste dulu — bila gagal, seleksi utuh).
+   */
+  const pasteAt = useCallback(
+    async (mode: 'over' | 'replace') => {
+      const pick = await readClipboardPick();
+      if (!pick) {
+        setToast('Nothing to paste.');
+        return;
+      }
+      const scene = sceneRef.current?.() ?? [];
+      const index = indexGeo(scene);
+      const members = topMost(index, selectionRef.current);
+      const primary = members[members.length - 1];
+      if (!primary || primary.type === 'board') {
+        // Board / tanpa seleksi: tempel biasa (ke dalam board, terpusat).
+        const content = 'text' in pick ? pick.text : 'html' in pick ? pick.html : 'figma' in pick ? pick.figma : 'pen' in pick ? pick.pen : pick.lakar;
+        const kind = 'lakar' in pick ? 'lakar' : 'pen' in pick ? 'pen' : 'figma' in pick ? 'figma' : 'html' in pick ? 'html' : 'svg';
+        pasteContent(content, kind);
+        return;
+      }
+      const parentId = primary.parentId;
+      if (!parentId) return;
+      // Ukuran akar dari envelope lakar (akar tunggal: width/height; multi: bbox akar).
+      let pw = 0;
+      let ph = 0;
+      if ('lakar' in pick) {
+        try {
+          const { nodes } = JSON.parse(pick.lakar) as { nodes?: { x?: number; y?: number; width?: number; height?: number }[] };
+          for (const n of nodes ?? []) {
+            pw = Math.max(pw, (typeof n.x === 'number' ? n.x : 0) + (typeof n.width === 'number' ? n.width : 0));
+            ph = Math.max(ph, (typeof n.y === 'number' ? n.y : 0) + (typeof n.height === 'number' ? n.height : 0));
+          }
+        } catch {
+          // Ukuran tidak diketahui → pojok kiri atas seleksi.
+        }
+      }
+      const bx = Math.min(...members.map((m) => m.x));
+      const by = Math.min(...members.map((m) => m.y));
+      const bw = Math.max(...members.map((m) => m.x + m.box.w)) - bx;
+      const bh = Math.max(...members.map((m) => m.y + m.box.h)) - by;
+      const x = mode === 'over' ? Math.round(pw ? bx + bw / 2 - pw / 2 : bx) : primary.x;
+      const y = mode === 'over' ? Math.round(ph ? by + bh / 2 - ph / 2 : by) : primary.y;
+      const content = 'text' in pick ? pick.text : 'html' in pick ? pick.html : 'figma' in pick ? pick.figma : 'pen' in pick ? pick.pen : pick.lakar;
+      const kind = 'lakar' in pick ? 'lakar' : 'pen' in pick ? 'pen' : 'figma' in pick ? 'figma' : 'html' in pick ? 'html' : 'svg';
+      pasteContent(content, kind, undefined, { parentId, x, y }, mode === 'replace' ? () => {
+        const plan = planAction('delete', scene, members.map((m) => m.id));
+        if (plan && !('error' in plan)) void runPlan(plan, true);
+      } : undefined);
+    },
+    [pasteContent, readClipboardPick, runPlan, setToast],
+  );
   /** Jalankan aksi untuk `ids` (default seleksi): aksi tak berlaku → toast/diam; satu permintaan tulis sekaligus. */
   const runAction = useCallback(
     (kind: EditAction, ids?: string[]) => {
@@ -1342,6 +1539,8 @@ export function Viewer({ slug }: { slug: string }) {
           ...(typeof s.size === 'number' ? { size: s.size } : {}),
           ...(typeof s.lineHeight === 'number' ? { lineHeight: s.lineHeight } : {}),
           ...(typeof s.letterSpacing === 'number' ? { letterSpacing: s.letterSpacing } : {}),
+          ...(Array.isArray(s.fills) ? { fills: s.fills } : {}),
+          ...(s.stroke && typeof s.stroke === 'object' ? { stroke: s.stroke } : {}),
         },
       ];
     });
@@ -1378,6 +1577,30 @@ export function Viewer({ slug }: { slug: string }) {
         return;
       }
       if (!selectionRef.current.length) return;
+      if ('copy' in s || 'cut' in s) {
+        e.preventDefault();
+        copySelection('cut' in s);
+        return;
+      }
+      if ('copyProps' in s || 'pasteProps' in s) {
+        e.preventDefault();
+        if ('copyProps' in s) copyProps();
+        else void pasteProps();
+        return;
+      }
+      if ('pasteOver' in s || 'pasteReplace' in s) {
+        e.preventDefault();
+        void pasteAt('pasteReplace' in s ? 'replace' : 'over');
+        return;
+      }
+      if ('swapFill' in s) {
+        const plan = swapFillOps(styledNodes());
+        if (plan) {
+          e.preventDefault();
+          void runPlan(plan, false);
+        }
+        return;
+      }
       if ('rename' in s) {
         e.preventDefault();
         setRenaming(selectionRef.current[selectionRef.current.length - 1]);
@@ -1450,7 +1673,7 @@ export function Viewer({ slug }: { slug: string }) {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [editable, runAction, runPlan, flushNudge, styledNodes]);
+  }, [editable, runAction, runPlan, flushNudge, styledNodes, copySelection, copyProps, pasteProps, pasteAt]);
   // Kunci tampilan (tetap berlaku read-only): tab, komentar/kursor, outline, panel shortcut, present, F6.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {

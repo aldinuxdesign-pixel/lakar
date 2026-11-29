@@ -8,7 +8,7 @@ export type PasteDropKind = 'element' | 'attribute' | 'value' | 'request' | 'pro
 export type PasteDrop = { kind: PasteDropKind; name: string; count: number };
 export type SvgPasteReport = { kind: 'svg'; paths: number; kept: string[]; dropped: PasteDrop[] };
 export type HtmlPasteReport = { kind: 'html'; layers: number; autoLayout: number; texts: number; images: number; vectors: number; dropped: PasteDrop[] };
-export type ToolPasteReport = { kind: 'figma' | 'pen'; layers: number; autoLayout: number; texts: number; images?: number; vectors?: number; dropped: PasteDrop[] };
+export type ToolPasteReport = { kind: 'figma' | 'pen' | 'lakar'; layers: number; autoLayout: number; texts: number; images?: number; vectors?: number; dropped: PasteDrop[] };
 export type PasteReport = SvgPasteReport | HtmlPasteReport | ToolPasteReport;
 
 /**
@@ -42,6 +42,44 @@ export function clipboardSvg<F extends { type: string; name: string }>(input: { 
 /** HTML clipboard tool desain: `<span data-buffer>` berisi payload fig-kiwi (Figma dan yang kompatibel). */
 export const isFigmaEnvelope = (html: string | undefined): boolean => !!html && /data-buffer="<!--\(figma\)|data-buffer="[^"]{100,}"/i.test(html);
 
+/**
+ * Clipboard internal Lakar (spec-clipboard-internal): envelope `{"$lakar":1,"nodes":[…]}` di text/plain.
+ * `nodes` = pohon node Lakar mentah (id ikut; daemon yang membuang). Ditulis `copySelection` sebagai
+ * ClipboardItem text/plain + image/png (aplikasi lain menerima gambarnya).
+ */
+export function lakarEnvelope(nodes: readonly unknown[]): string {
+  return JSON.stringify({ $lakar: 1, nodes });
+}
+
+/** text/plain = envelope clipboard internal Lakar? Cek marker tanpa parse penuh, lalu validasi struktur. */
+export function isLakarJson(text: string | undefined): boolean {
+  const s = text?.trim();
+  if (!s || !s.startsWith('{"$lakar"')) return false;
+  try {
+    const p = JSON.parse(s) as { $lakar?: unknown; nodes?: unknown };
+    return p.$lakar === 1 && Array.isArray(p.nodes) && p.nodes.length > 0;
+  } catch {
+    return false;
+  }
+}
+
+/** Copy/paste properties (Ctrl/⌘+Alt+C/V, paritas Figma): `{"$lakarProps":1,"props":{…}}` di text/plain. */
+export function lakarPropsEnvelope(props: Record<string, unknown>): string {
+  return JSON.stringify({ $lakarProps: 1, props });
+}
+
+/** text/plain = envelope properti Lakar (bukan pohon node — tidak lewat route paste; jadi op update). */
+export function isLakarPropsJson(text: string | undefined): Record<string, unknown> | undefined {
+  const s = text?.trim();
+  if (!s || !s.startsWith('{"$lakarProps"')) return undefined;
+  try {
+    const p = JSON.parse(s) as { $lakarProps?: unknown; props?: unknown };
+    return p.$lakarProps === 1 && p.props && typeof p.props === 'object' && Object.keys(p.props).length ? (p.props as Record<string, unknown>) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** text/plain JSON pohon node .pen (pen.dev): objek/array dengan properti `type` string di dalamnya. */
 export function isPenJson(text: string | undefined): boolean {
   const s = text?.trim();
@@ -65,11 +103,15 @@ export function clipboardPaste<F extends { type: string; name: string }>(input: 
   html: string | undefined;
   /** Base64 buffer dari MIME kustom (application/x-figma-design, dst.) bila viewer membacanya. */
   toolBuffer?: string | undefined;
-}): { file: F; name: string | undefined } | { text: string } | { html: string } | { figma: string } | { pen: string } | undefined {
+}): { file: F; name: string | undefined } | { text: string } | { html: string } | { figma: string } | { pen: string } | { lakar: string } | undefined {
   if (input.toolBuffer) return { figma: input.toolBuffer };
   const svg = clipboardSvg(input);
   if (svg) return svg;
   if (isFigmaEnvelope(input.html)) return { figma: input.html! };
+  // Envelope Lakar sebelum pen: `nodes`-nya cocok dengan deteksi isPenJson (objek bertipe).
+  if (isLakarJson(input.text)) return { lakar: input.text! };
+  // Envelope properti ($lakarProps) juga cocok isPenJson — bukan pohon node; Ctrl+V mengabaikannya (hanya Ctrl/⌘+Alt+V).
+  if (isLakarPropsJson(input.text)) return undefined;
   if (isPenJson(input.text)) return { pen: input.text! };
   // Kode HTML disalin dari editor/chat: text/plain berisi markup (text/html, bila ada, hanya pewarnaan sintaks).
   if (htmlSource(input.text)) return { html: input.text! };
@@ -168,7 +210,9 @@ const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 export const pasteTitle = (r: PasteReport): string =>
   r.kind === 'svg'
     ? `Pasted SVG as ${plural(r.paths, 'path')}`
-    : `Pasted ${plural(r.layers, 'layer')} from ${r.kind === 'html' ? 'HTML' : r.kind === 'figma' ? 'Figma' : 'a design tool'}`;
+    : r.kind === 'lakar'
+      ? `Pasted ${plural(r.layers, 'layer')}`
+      : `Pasted ${plural(r.layers, 'layer')} from ${r.kind === 'html' ? 'HTML' : r.kind === 'figma' ? 'Figma' : 'a design tool'}`;
 
 const dropName = (d: PasteReport['dropped'][number]) => (d.kind === 'value' ? `${d.name} value` : d.name);
 /** Maks nama yang disebut di toast; sisanya diringkas menjadi "N more". */

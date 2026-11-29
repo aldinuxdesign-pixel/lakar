@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Box, GeoNode } from './gesture.js';
-import { actionState, enterChildId, nudgeNodes, nudgeOps, normalizeEditedText, parentIdOf, planAction, resizeOps, rotateOps, selectAllIds, selectInverseIds, selectionAfter, shortcutAction, siblingIdOf, textEditPlan, textStyleOps, topMost, viewShortcut } from './editActions.js';
+import { actionState, enterChildId, nudgeNodes, nudgeOps, normalizeEditedText, parentIdOf, planAction, resizeOps, rotateOps, selectAllIds, selectInverseIds, selectionAfter, shortcutAction, siblingIdOf, swapFillOps, textEditPlan, textStyleOps, topMost, viewShortcut } from './editActions.js';
 import { indexGeo } from './gesture.js';
 
 const node = (id: string, box: Box, opts: Partial<GeoNode> = {}): GeoNode => ({
@@ -213,13 +213,27 @@ describe('copy-png', () => {
     expect(planAction('copy-png', scene(), ['A'])).toBeUndefined();
     expect(planAction('copy-png', scene(), ['B1'])).toBeUndefined();
   });
-  it('Ctrl/⌘+Shift+C → copy-png; Ctrl/⌘+C tanpa shift bukan shortcut aksi', () => {
+  it('Ctrl/⌘+Shift+C → copy-png; Ctrl/⌘+C → copy internal, Ctrl/⌘+X → cut', () => {
     const k = (key: string, o: Partial<{ ctrlKey: boolean; metaKey: boolean; altKey: boolean; shiftKey: boolean }> = {}) =>
       shortcutAction({ key, code: '', ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, ...o });
     expect(k('C', { ctrlKey: true, shiftKey: true })).toEqual({ action: 'copy-png' });
     expect(k('c', { metaKey: true, shiftKey: true })).toEqual({ action: 'copy-png' });
-    expect(k('c', { ctrlKey: true })).toBeUndefined();
-    expect(k('c', { ctrlKey: true, altKey: true })).toBeUndefined();
+    expect(k('c', { ctrlKey: true })).toEqual({ copy: true });
+    expect(k('x', { metaKey: true })).toEqual({ cut: true });
+    // copyProps butuh code (huruf fisik), helper ini mengisi code kosong — diuji di blok bawah.
+    expect(k('x', { ctrlKey: true, shiftKey: true })).toBeUndefined();
+  });
+  it('Ctrl/⌘+Shift+V/R paste over/to replace; Ctrl/⌘+Alt+C/V properti; ⇧X swap fill', () => {
+    const k = (key: string, code: string, o: Partial<{ ctrlKey: boolean; metaKey: boolean; altKey: boolean; shiftKey: boolean }> = {}) =>
+      shortcutAction({ key, code, ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, ...o });
+    expect(k('v', 'KeyV', { ctrlKey: true, shiftKey: true })).toEqual({ pasteOver: true });
+    expect(k('r', 'KeyR', { metaKey: true, shiftKey: true })).toEqual({ pasteReplace: true });
+    expect(k('v', 'KeyV', { metaKey: true, altKey: true })).toEqual({ pasteProps: true });
+    expect(k('c', 'KeyC', { ctrlKey: true, altKey: true })).toEqual({ copyProps: true });
+    expect(k('x', 'KeyX', { shiftKey: true })).toEqual({ swapFill: true });
+    // Alt+Shift+X: blok Alt menang dulu → bukan swapFill.
+    expect(k('x', 'KeyX', { altKey: true, shiftKey: true })).toBeUndefined();
+    // Ctrl+Shift+V saat mengetik tetap intent — penjaga typingTarget di Viewer yang memfilter.
   });
 });
 
@@ -573,5 +587,25 @@ describe('rotateOps / textStyleOps (paritas Figma)', () => {
     // Bukan teks → tanpa plan; token (size non-angka) dilewati.
     expect(textStyleOps([{ id: 'r', name: 'R', type: 'rect' }], 'bold')).toBeUndefined();
     expect(textStyleOps([t({})], 'size+')).toBeUndefined();
+  });
+  it('swapFillOps: tukar warna fill pertama dengan stroke; pasangan non-color dilewati', () => {
+    const node = { id: 'r', name: 'R', type: 'rect', fills: [{ type: 'color', color: '#f00' }], stroke: { color: '#0f0', width: 2 } };
+    expect(swapFillOps([node])).toEqual({
+      ops: [{ op: 'update', id: 'r', patch: { fills: [{ type: 'color', color: '#0f0' }], stroke: { color: '#f00', width: 2 } } }],
+      label: 'Swap fill and stroke on R',
+    });
+    // Hanya fill pertama bertipe color yang ditukar; fill lain (gradien) utuh.
+    const mixed = { id: 'm', name: 'M', type: 'rect', fills: [{ type: 'gradient', stops: [] }, { type: 'color', color: '#00f' }], stroke: { color: '#fff' } };
+    expect(swapFillOps([mixed])).toMatchObject({ ops: [{ op: 'update', id: 'm', patch: { fills: [{ type: 'gradient', stops: [] }, { type: 'color', color: '#fff' }], stroke: { color: '#00f' } } }] });
+    // Tanpa fills / tanpa stroke.color / board / alamat komposit → dilewati; semua dilewati → undefined.
+    expect(swapFillOps([
+      { id: 'a', name: 'A', type: 'rect', stroke: { color: '#000' } },
+      { id: 'b', name: 'B', type: 'rect', fills: [{ type: 'gradient', stops: [] }], stroke: { color: '#000' } },
+      { id: 'c', name: 'C', type: 'rect', fills: [{ type: 'color', color: '#000' }] },
+      { id: 'd', name: 'D', type: 'board', fills: [{ type: 'color', color: '#000' }], stroke: { color: '#fff' } },
+      { id: 'I/e', name: 'E', type: 'rect', fills: [{ type: 'color', color: '#000' }], stroke: { color: '#fff' } },
+    ])).toBeUndefined();
+    // Multi-node: satu label gabungan.
+    expect(swapFillOps([node, { id: 'r2', name: 'R2', type: 'ellipse', fills: [{ type: 'color', color: '#111' }], stroke: { color: '#222' } }])).toMatchObject({ label: 'Swap fill and stroke on 2 layers' });
   });
 });
