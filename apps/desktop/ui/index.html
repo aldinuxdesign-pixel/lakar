@@ -70,7 +70,9 @@
         color: var(--text);
         font: 14px/1.5 system-ui, -apple-system, 'Segoe UI', sans-serif;
         display: grid;
-        padding: 24px;
+        /* Padding atas ≥ tinggi titlebar (44px) agar kartu tak tertutup tombol jendela saat konten
+           bisa di-scroll; selisih atas-bawah 48px menempatkan pusat kartu 24px di atas tengah viewport. */
+        padding: 44px 24px 92px;
         overflow-y: auto;
         --splash-glow-current: var(--splash-glow);
         transition: --splash-glow-current 400ms ease;
@@ -97,13 +99,13 @@
         -webkit-mask-image: radial-gradient(ellipse 450px 300px at 50% 46%, #000, transparent 90%);
         mask-image: radial-gradient(ellipse 450px 300px at 50% 46%, #000, transparent 90%);
       }
-      /* Kartu dipusat secara optik (24px di atas tengah); margin auto tetap aman saat konten melebihi viewport. */
+      /* Kartu dipusat secara optik via padding asimetris body (lihat di atas); margin auto tetap
+         aman saat konten melebihi viewport — tidak ada transform yang meniadakan padding scroll. */
       .card {
         position: relative;
         z-index: 1;
         width: min(560px, 100%);
         margin: auto;
-        transform: translateY(-24px);
         overflow: hidden;
         background: linear-gradient(180deg, var(--splash-surface-top), var(--surface));
         border: 1px solid var(--border);
@@ -241,7 +243,7 @@
       .pre-head b { font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; }
       pre#message {
         margin: 0;
-        max-height: 180px;
+        max-height: 150px;
         overflow: auto;
         font: 12px/1.55 ui-monospace, 'Cascadia Mono', Menlo, monospace;
         color: var(--text);
@@ -249,7 +251,7 @@
         white-space: pre-wrap;
         word-break: break-word;
       }
-      /* Fade bawah hanya saat log bisa di-scroll (kelas .scrollable di-toggle show()). */
+      /* Fade bawah hanya saat masih ada baris di bawah lipatan (kelas .scrollable dari syncScrollFade). */
       .log.scrollable pre#message {
         -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 24px), transparent);
         mask-image: linear-gradient(to bottom, #000 calc(100% - 24px), transparent);
@@ -325,7 +327,7 @@
       .ic { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 
       @keyframes splash-progress { from { transform: translateX(-100%); } to { transform: translateX(263%); } }
-      @keyframes splash-enter { from { opacity: 0; transform: translateY(-16px); } to { opacity: 1; transform: translateY(-24px); } }
+      @keyframes splash-enter { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
       @keyframes splash-rise { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
       @keyframes splash-accent { from { transform: scaleX(0); } to { transform: scaleX(1); } }
       /* prefers-reduced-motion: semua animasi/transisi mati; segmen progress diam di tengah (kiri 31%, lebar 38%). */
@@ -348,7 +350,7 @@
         <span class="logo" aria-hidden="true"><svg viewBox="125 3.5 1247.1 1487.2"><path d="M125.16797 1157.77344c102.07422-37.80469 201.59375-92.68359 298.55859-164.625 25.83984-19.17188 50.71484-38.97266 74.62891-59.39844-16.91797-83.59375-27.44922-173.48047-31.59375-269.66406-5.55078-128.66797 0.83594-253.65625 19.15234-374.95313 12.82422-76.96875 41.15625-140.07812 84.98438-189.33984 44.04687-49.50391 96.89453-78.66016 158.54297-87.46875 61.50391-8.78516 118.30078 4.25781 170.39062 39.12891 52.07422 34.85938 88.67969 85.52344 109.8125 151.99218 31.42969 106.375 27.6875 221.21875-11.22656 344.52735-34.3125 108.73438-93.55078 216.65625-177.70703 323.76172-34.27344 43.62109-71.26953 85.35938-110.98438 125.20703 60.36328 202.44922 154.74609 303.67578 283.15235 303.67578 92.6875 0 170.09766-37.96875 232.22656-113.90235l147.11328 120.36329c-100.15234 122.41406-226.59766 183.61719-379.33984 183.61718-120.20313 0-222.84375-46.60937-307.92579-139.82812-52.17188-57.15625-95.4375-130.07031-129.80468-218.74219-6.00781 4.58984-12.0625 9.14453-18.15625 13.66797-111.5 82.73047-226.76953 146.14063-345.8086 190.22656z m539.30859-394.9375c2.26953-2.83594 4.52734-5.68359 6.77344-8.53906 69.89453-88.95703 118.52734-176.80078 145.89844-263.52735 27.26562-86.39063 30.66797-164.21484 10.20703-233.46484-6.92578-21.72266-18.01563-37.69141-33.26172-47.89844-11.74219-7.85938-24.33203-10.83203-37.76953-8.91016-15.73047 2.24609-30.20313 10.79688-43.42188 25.64844-19.51563 21.9375-32.67969 53.34766-39.49609 94.23438-16.17969 107.25781-21.76172 219.09766-16.74219 335.52343 1.58203 36.77734 4.1875 72.42188 7.8125 106.9336z" fill="currentColor" /></svg></span>
         <div class="brand-text">
           <span class="brand-name">Lakar</span>
-          <span class="tagline">Design with agents<span id="ver"></span></span>
+          <span class="tagline" aria-live="off">Design with agents<span id="ver"></span></span>
         </div>
       </div>
       <div class="status" id="starting">
@@ -402,6 +404,17 @@
       // Baris log lolos-HTML; baris berpenanda "fatal" diwarnai merah mengikuti desain.
       const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;');
 
+      // Fade bawah blok log hanya tampak saat masih ada baris di bawah lipatan: dihitung ulang saat
+      // konten dirender, saat pengguna scroll, dan saat ukuran jendela berubah (wrap ikut berubah).
+      function syncScrollFade() {
+        const msg = $('message');
+        const more = msg.scrollHeight > msg.clientHeight + 1;
+        const atBottom = msg.scrollTop + msg.clientHeight >= msg.scrollHeight - 1;
+        $('log').classList.toggle('scrollable', more && !atBottom);
+      }
+      $('message').addEventListener('scroll', syncScrollFade);
+      new ResizeObserver(syncScrollFade).observe($('message'));
+
       function show(state) {
         const failed = state.phase === 'failed';
         const noBrowser = state.phase === 'no-browser';
@@ -426,11 +439,15 @@
         }
         const lines = [state.message, ...(failed ? state.log.slice(-15) : [])].filter(Boolean);
         $('log').hidden = lines.length === 0 || !problem;
-        $('logcount').hidden = !failed;
-        $('message').innerHTML = lines
+        // "last 15 lines" hanya bermakna bila memang ada baris log.
+        $('logcount').hidden = !failed || state.log.length === 0;
+        const msg = $('message');
+        msg.innerHTML = lines
           .map((l) => (/\bfatal/i.test(l) ? '<span class="err">' + esc(l) + '</span>' : esc(l)))
           .join('\n');
-        $('log').classList.toggle('scrollable', $('message').scrollHeight > $('message').clientHeight + 1);
+        // Baris terbaru (umumnya "fatal") ada di bawah → mulai dari posisi paling bawah.
+        msg.scrollTop = msg.scrollHeight;
+        syncScrollFade();
         $('logfile').hidden = !failed || !state.logFile;
         $('logfile-text').textContent = 'Log: ' + state.logFile;
       }
