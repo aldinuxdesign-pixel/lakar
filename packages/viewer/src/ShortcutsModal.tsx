@@ -42,6 +42,9 @@ const GROUPS: { title: string; rows: readonly [string, string][] }[] = [
     title: 'Edit',
     rows: [
       [`${M}Z / ${M}${S}Z`, 'Undo / redo'],
+      [`${M}C / ${M}X / ${M}V`, 'Copy / cut / paste'],
+      [`${M}${S}V / ${M}${S}R`, 'Paste over selection / to replace'],
+      [`${M}${A}C / ${M}${A}V`, 'Copy / paste properties'],
       [`${M}G / ${M}${S}G`, 'Group / ungroup'],
       [`${M}${A}G`, 'Frame selection'],
       [`${M}D`, 'Duplicate'],
@@ -62,6 +65,7 @@ const GROUPS: { title: string; rows: readonly [string, string][] }[] = [
       ['Arrows / ⇧Arrows', 'Nudge 1 / 10'],
       [`${A}Arrows`, 'Resize 1 (⇧ 10)'],
       [`${M}${A}↑↓`, 'Rotate 1° (⇧ 15°)'],
+      [`${S}X`, 'Swap fill and stroke'],
     ],
   },
   {

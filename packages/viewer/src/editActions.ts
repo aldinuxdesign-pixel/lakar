@@ -518,6 +518,11 @@ export type ShortcutIntent =
   | { multiVariant: true }
   | { copy: true }
   | { cut: true }
+  | { pasteOver: true }
+  | { pasteReplace: true }
+  | { copyProps: true }
+  | { pasteProps: true }
+  | { swapFill: true }
   | { rotate: number }
   | { resize: readonly [number, number] }
   | { textStyle: TextStyleKey }
@@ -530,6 +535,8 @@ export type ShortcutIntent =
  * Ctrl/⌘+A pilih semua, Ctrl/⌘+Shift+A inverse, Shift+A auto layout, Ctrl/⌘+Alt+Shift+R fit content,
  * Enter masuk / Shift+Enter atau `\` ke parent, Tab/Shift+Tab sibling, Ctrl/⌘+R rename,
  * Ctrl/⌘+Alt+Shift+K ke master, Q multi-edit varian, Ctrl/⌘+Alt+panah putar 1° (+Shift 15°),
+ * Ctrl/⌘+C/X copy/cut internal, Ctrl/⌘+Shift+V/R paste over/to replace, Ctrl/⌘+Alt+C/V copy/paste properti,
+ * Shift+X tukar fill↔stroke,
  * Ctrl/⌘+Alt+L/R rata teks, Alt+panah resize 1px (Shift 10px),
  * Ctrl/⌘+B/I/U dan <>/, untuk gaya teks, panah (Shift = 10px) nudge. `code` dipakai untuk Alt/&lt;&gt; (aman macOS).
  */
@@ -548,11 +555,15 @@ export function shortcutAction(e: ShortcutKey): ShortcutIntent | undefined {
         ? { action: 'detach' }
         : e.code === 'KeyG'
           ? { action: 'wrap-frame' }
-          : e.code === 'KeyL'
-            ? { textStyle: 'align-left' }
-            : e.code === 'KeyR'
-              ? { textStyle: 'align-right' }
-              : undefined;
+          : e.code === 'KeyC'
+            ? { copyProps: true }
+            : e.code === 'KeyV'
+              ? { pasteProps: true }
+              : e.code === 'KeyL'
+                ? { textStyle: 'align-left' }
+                : e.code === 'KeyR'
+                  ? { textStyle: 'align-right' }
+                  : undefined;
   }
   if (!mod && !e.altKey && !e.shiftKey && (e.key === 'Delete' || e.key === 'Backspace')) return { action: 'delete' };
   if (mod && !e.altKey) {
@@ -562,6 +573,9 @@ export function shortcutAction(e: ShortcutKey): ShortcutIntent | undefined {
     if (e.code === 'BracketRight' || e.code === 'BracketLeft') return { action: e.code === 'BracketRight' ? (e.shiftKey ? 'front' : 'forward') : e.shiftKey ? 'back' : 'backward' };
     if (e.key === 'Backspace') return { action: 'ungroup' };
     if (e.shiftKey) {
+      // Ctrl/⌘+Shift+V paste over selection, Ctrl/⌘+Shift+R paste to replace (paritas Figma).
+      if (e.code === 'KeyV') return { pasteOver: true };
+      if (e.code === 'KeyR') return { pasteReplace: true };
       if (e.code === 'Comma' || e.code === 'Period') return { textStyle: `size${e.code === 'Comma' ? '-' : '+'}` };
       return undefined;
     }
@@ -587,6 +601,7 @@ export function shortcutAction(e: ShortcutKey): ShortcutIntent | undefined {
   }
   if (e.shiftKey && !mod) {
     if (e.key === 'Tab') return { sibling: -1 };
+    if (e.code === 'KeyX') return { swapFill: true };
     if (e.code === 'KeyA') return { action: 'auto-layout' };
     if (e.key === 'Enter') return { parent: true };
     const big = ARROWS[e.key];
@@ -671,7 +686,7 @@ export function siblingIdOf(scene: readonly GeoNode[], ids: readonly string[], d
 // --- Op dari nilai tersimpan (rotate, gaya teks) ---
 
 /** Node untuk `rotateOps`/`resizeOps`/`textStyleOps`: id + properti tersimpan yang relevan (dari `findNode`, bukan geometri). */
-export type StyledNode = { id: string; name: string; type: string; rotation?: number; width?: number; height?: number; weight?: number; style?: string; decoration?: string; size?: number; lineHeight?: number; letterSpacing?: number };
+export type StyledNode = { id: string; name: string; type: string; rotation?: number; width?: number; height?: number; weight?: number; style?: string; decoration?: string; size?: number; lineHeight?: number; letterSpacing?: number; fills?: unknown[]; stroke?: unknown };
 
 /** Alt+panah (paritas Figma): resize 1px/10px — →/↓ membesar, ←/↑ mengecil; board/komposit dan non-angka (hug/fill) dilewati. */
 export function resizeOps(nodes: readonly StyledNode[], dw: number, dh: number): EditPlan | undefined {
@@ -699,6 +714,29 @@ export function rotateOps(nodes: readonly StyledNode[], deg: number): EditPlan |
     ops: rotatable.map((n) => ({ op: 'update', id: n.id, patch: { rotation: (n.rotation ?? 0) + deg } })),
     label: label(rotatable.length === 1 ? `Rotate ${rotatable[0]!.name}` : `Rotate ${rotatable.length} layers`),
   };
+}
+
+/**
+ * Shift+X (paritas Figma): tukar warna fill pertama (yang punya `color`) dengan `stroke.color`.
+ * Node tanpa pasangan warna (fill atau stroke kosong/non-warna) dilewati; board/komposit dilewati.
+ */
+export function swapFillOps(nodes: readonly StyledNode[]): EditPlan | undefined {
+  const ops: DocOp[] = [];
+  const changed: StyledNode[] = [];
+  for (const n of nodes) {
+    if (n.type === 'board' || n.id.includes('/') || !Array.isArray(n.fills) || typeof n.stroke !== 'object' || n.stroke === null) continue;
+    const stroke = n.stroke as Record<string, unknown>;
+    if (!('color' in stroke)) continue;
+    const fi = n.fills.findIndex((f) => !!f && typeof f === 'object' && 'color' in (f as Record<string, unknown>));
+    if (fi < 0) continue;
+    const fills = [...n.fills] as Record<string, unknown>[];
+    const fillColor = fills[fi]!.color;
+    fills[fi] = { ...fills[fi]!, color: stroke.color };
+    ops.push({ op: 'update', id: n.id, patch: { fills, stroke: { ...stroke, color: fillColor } } });
+    changed.push(n);
+  }
+  if (!ops.length) return undefined;
+  return { ops, label: label(changed.length === 1 ? `Swap fill and stroke on ${changed[0]!.name}` : `Swap fill and stroke on ${changed.length} layers`) };
 }
 
 const FONT_SIZES = [8, 9, 10, 11, 12, 14, 16, 18, 20, 24, 28, 32, 36, 40, 48, 56, 64, 72, 80, 96, 120, 144] as const;

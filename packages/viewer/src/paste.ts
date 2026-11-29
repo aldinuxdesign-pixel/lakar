@@ -63,6 +63,23 @@ export function isLakarJson(text: string | undefined): boolean {
   }
 }
 
+/** Copy/paste properties (Ctrl/⌘+Alt+C/V, paritas Figma): `{"$lakarProps":1,"props":{…}}` di text/plain. */
+export function lakarPropsEnvelope(props: Record<string, unknown>): string {
+  return JSON.stringify({ $lakarProps: 1, props });
+}
+
+/** text/plain = envelope properti Lakar (bukan pohon node — tidak lewat route paste; jadi op update). */
+export function isLakarPropsJson(text: string | undefined): Record<string, unknown> | undefined {
+  const s = text?.trim();
+  if (!s || !s.startsWith('{"$lakarProps"')) return undefined;
+  try {
+    const p = JSON.parse(s) as { $lakarProps?: unknown; props?: unknown };
+    return p.$lakarProps === 1 && p.props && typeof p.props === 'object' && Object.keys(p.props).length ? (p.props as Record<string, unknown>) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** text/plain JSON pohon node .pen (pen.dev): objek/array dengan properti `type` string di dalamnya. */
 export function isPenJson(text: string | undefined): boolean {
   const s = text?.trim();
@@ -93,6 +110,8 @@ export function clipboardPaste<F extends { type: string; name: string }>(input: 
   if (isFigmaEnvelope(input.html)) return { figma: input.html! };
   // Envelope Lakar sebelum pen: `nodes`-nya cocok dengan deteksi isPenJson (objek bertipe).
   if (isLakarJson(input.text)) return { lakar: input.text! };
+  // Envelope properti ($lakarProps) juga cocok isPenJson — bukan pohon node; Ctrl+V mengabaikannya (hanya Ctrl/⌘+Alt+V).
+  if (isLakarPropsJson(input.text)) return undefined;
   if (isPenJson(input.text)) return { pen: input.text! };
   // Kode HTML disalin dari editor/chat: text/plain berisi markup (text/html, bila ada, hanya pewarnaan sintaks).
   if (htmlSource(input.text)) return { html: input.text! };

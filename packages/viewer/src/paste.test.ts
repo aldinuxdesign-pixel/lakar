@@ -1,7 +1,7 @@
 // Paste SVG viewer (epic paste-vektor story 3): deteksi clipboard, target parent, teks toast dan report (desain
 // G0vf1/nE6dL, r69qO, w2am0).
 import { describe, expect, it } from 'vitest';
-import { PASTE_NO_TARGET, canUndoPaste, clipboardPaste, clipboardSvg, htmlKept, htmlSource, fileLayerName, isLakarJson, isPenJson, isSvgFile, joinList, lakarEnvelope, pasteDescription, pasteReportDescription, pasteReportItems, pasteReportText, pasteTarget, pasteTitle, svgFromText, type PasteReport } from './paste.js';
+import { PASTE_NO_TARGET, canUndoPaste, clipboardPaste, clipboardSvg, htmlKept, htmlSource, fileLayerName, isLakarJson, isLakarPropsJson, isPenJson, isSvgFile, joinList, lakarEnvelope, lakarPropsEnvelope, pasteDescription, pasteReportDescription, pasteReportItems, pasteReportText, pasteTarget, pasteTitle, svgFromText, type PasteReport } from './paste.js';
 
 const doc = {
   pages: [
@@ -203,5 +203,19 @@ describe('clipboard internal lakar (spec-clipboard-internal)', () => {
   });
   it('judul toast lakar tanpa sumber', () => {
     expect(pasteTitle({ kind: 'lakar', layers: 3, autoLayout: 1, texts: 1, dropped: [] })).toBe('Pasted 3 layers');
+  });
+  it('envelope $lakarProps: detektor kembalikan props; clipboardPaste mengabaikannya untuk Ctrl+V biasa', () => {
+    const props = { fills: [{ type: 'color', color: '#f00' }], opacity: 0.5 };
+    const env = lakarPropsEnvelope(props);
+    expect(isLakarPropsJson(env)).toEqual(props);
+    // Envelope properti bukan node — Ctrl+V biasa harus melewatkannya (pick lain seperti figma masih boleh menang).
+    expect(clipboardPaste({ files: [], text: env, html: undefined })).toBeUndefined();
+    expect(isLakarPropsJson('{"$lakarProps":1,"props":{}}')).toBeUndefined();
+    expect(isLakarPropsJson('{"$lakarProps":2,"props":{"a":1}}')).toBeUndefined();
+    expect(isLakarPropsJson('{"$lakar":1,"nodes":[{"type":"rect"}]}')).toBeUndefined();
+    expect(isLakarPropsJson('teks biasa')).toBeUndefined();
+    expect(isLakarPropsJson(undefined)).toBeUndefined();
+    // Envelope $lakarProps dengan isi objek bertipe tetap tak tertangkap clipboardPaste sebagai pen.
+    expect(clipboardPaste({ files: [], text: lakarPropsEnvelope({ type: 'frame' }), html: undefined })).toBeUndefined();
   });
 });
