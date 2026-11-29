@@ -1,7 +1,7 @@
 // Paste SVG viewer (epic paste-vektor story 3): deteksi clipboard, target parent, teks toast dan report (desain
 // G0vf1/nE6dL, r69qO, w2am0).
 import { describe, expect, it } from 'vitest';
-import { PASTE_NO_TARGET, canUndoPaste, clipboardPaste, clipboardSvg, htmlKept, htmlSource, fileLayerName, isSvgFile, joinList, pasteDescription, pasteReportDescription, pasteReportItems, pasteReportText, pasteTarget, pasteTitle, svgFromText, type PasteReport } from './paste.js';
+import { PASTE_NO_TARGET, canUndoPaste, clipboardPaste, clipboardSvg, htmlKept, htmlSource, fileLayerName, isLakarJson, isPenJson, isSvgFile, joinList, lakarEnvelope, pasteDescription, pasteReportDescription, pasteReportItems, pasteReportText, pasteTarget, pasteTitle, svgFromText, type PasteReport } from './paste.js';
 
 const doc = {
   pages: [
@@ -180,5 +180,28 @@ describe('clipboard tool desain (spec-paste-design-tools)', () => {
     expect(clipboardPaste({ files: [], text: 'x', html: figmaHtml, toolBuffer: 'ZmlnLWtpd2kA' })).toEqual({ figma: 'ZmlnLWtpd2kA' });
     // JSON biasa tanpa node bertipe → bukan pen.
     expect(clipboardPaste({ files: [], text: '{"a":1}', html: undefined })).toBeUndefined();
+  });
+});
+
+describe('clipboard internal lakar (spec-clipboard-internal)', () => {
+  it('envelope $lakar → kind lakar, didahulukan dari deteksi pen JSON', () => {
+    const env = lakarEnvelope([{ id: 'A1', type: 'rect', name: 'R', x: 8, y: 8, width: 40, height: 24 }]);
+    expect(env).toBe('{"$lakar":1,"nodes":[{"id":"A1","type":"rect","name":"R","x":8,"y":8,"width":40,"height":24}]}');
+    expect(isLakarJson(env)).toBe(true);
+    // Envelope memuat objek bertipe → cocok isPenJson; lakar harus menang lebih dulu.
+    expect(isPenJson(env)).toBe(true);
+    expect(clipboardPaste({ files: [], text: env, html: undefined })).toEqual({ lakar: env });
+  });
+  it('bukan envelope: pen polos tetap pen, JSON tanpa nodes ditolak', () => {
+    expect(isLakarJson('{"$lakar":1,"nodes":[]}')).toBe(false);
+    expect(isLakarJson('{"$lakar":2,"nodes":[{"type":"rect"}]}')).toBe(false);
+    expect(isLakarJson('{"type":"frame"}')).toBe(false);
+    expect(isLakarJson('teks biasa')).toBe(false);
+    expect(isLakarJson(undefined)).toBe(false);
+    const pen = '{"type":"frame","name":"S"}';
+    expect(clipboardPaste({ files: [], text: pen, html: undefined })).toEqual({ pen });
+  });
+  it('judul toast lakar tanpa sumber', () => {
+    expect(pasteTitle({ kind: 'lakar', layers: 3, autoLayout: 1, texts: 1, dropped: [] })).toBe('Pasted 3 layers');
   });
 });

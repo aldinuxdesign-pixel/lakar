@@ -213,13 +213,15 @@ describe('copy-png', () => {
     expect(planAction('copy-png', scene(), ['A'])).toBeUndefined();
     expect(planAction('copy-png', scene(), ['B1'])).toBeUndefined();
   });
-  it('Ctrl/⌘+Shift+C → copy-png; Ctrl/⌘+C tanpa shift bukan shortcut aksi', () => {
+  it('Ctrl/⌘+Shift+C → copy-png; Ctrl/⌘+C → copy internal, Ctrl/⌘+X → cut', () => {
     const k = (key: string, o: Partial<{ ctrlKey: boolean; metaKey: boolean; altKey: boolean; shiftKey: boolean }> = {}) =>
       shortcutAction({ key, code: '', ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, ...o });
     expect(k('C', { ctrlKey: true, shiftKey: true })).toEqual({ action: 'copy-png' });
     expect(k('c', { metaKey: true, shiftKey: true })).toEqual({ action: 'copy-png' });
-    expect(k('c', { ctrlKey: true })).toBeUndefined();
+    expect(k('c', { ctrlKey: true })).toEqual({ copy: true });
+    expect(k('x', { metaKey: true })).toEqual({ cut: true });
     expect(k('c', { ctrlKey: true, altKey: true })).toBeUndefined();
+    expect(k('x', { ctrlKey: true, shiftKey: true })).toBeUndefined();
   });
 });
 

@@ -516,6 +516,8 @@ export type ShortcutIntent =
   | { rename: true }
   | { gotoMain: true }
   | { multiVariant: true }
+  | { copy: true }
+  | { cut: true }
   | { rotate: number }
   | { resize: readonly [number, number] }
   | { textStyle: TextStyleKey }
@@ -564,6 +566,9 @@ export function shortcutAction(e: ShortcutKey): ShortcutIntent | undefined {
       return undefined;
     }
     if (k === 'd') return { action: 'duplicate' };
+    // Ctrl/⌘+C/X: clipboard internal (envelope $lakar di text/plain + image/png). Ctrl+V jalan lewat event paste.
+    if (k === 'c') return { copy: true };
+    if (k === 'x') return { cut: true };
     if (k === 'a') return { selectAll: true };
     if (k === 'r') return { rename: true };
     if (k === 'b') return { textStyle: 'bold' };

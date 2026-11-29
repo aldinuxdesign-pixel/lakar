@@ -81,7 +81,7 @@ import { attachSelectionReporter } from './selectionSync';
 import { lastAgentLabel, pruneSelection, shareBadgeText, undoSkippedFor } from './liveChanges';
 import { UndoSkippedToast, type UndoSkipped } from './UndoSkippedToast';
 import { PasteToast, type PasteToastState } from './PasteToast';
-import { canUndoPaste, clipboardPaste, pasteTarget } from './paste';
+import { canUndoPaste, clipboardPaste, lakarEnvelope, pasteTarget } from './paste';
 import { ImportUrlDialog } from './ImportUrlDialog';
 import { importToastTitle } from './importUrl';
 import { activityHub, editChange, goneReason, harnessLabel, revChange, sessionsForSlug, slugAppeared, whoOf, type StreamEvent } from './activity';
@@ -1032,7 +1032,7 @@ export function Viewer({ slug }: { slug: string }) {
   /** Entri undo milik paste yang toast-nya tampil ("Undo paste" hanya bila entri ini masih teratas). */
   const pasteEntry = useRef<unknown>(undefined);
   const pasteContent = useCallback(
-    (content: string, kind: 'svg' | 'html' | 'figma' | 'pen', name?: string) => {
+    (content: string, kind: 'svg' | 'html' | 'figma' | 'pen' | 'lakar', name?: string) => {
       const d = docRef.current;
       if (!editableRef.current || !d) return;
       // Satu tulis viewer sekaligus: paste tidak dibuang diam-diam (preventDefault sudah dipanggil).
@@ -1106,11 +1106,20 @@ export function Viewer({ slug }: { slug: string }) {
       // OpenPencil menulis buffer Kiwi di MIME kustom `application/x-figma-design` (getData → string mentah).
       const tool = dt.types?.includes?.('application/x-figma-design') ? dt.getData('application/x-figma-design') : undefined;
       const pick = clipboardPaste({ files: [...dt.files], text: dt.getData('text/plain'), html: dt.getData('text/html'), toolBuffer: tool || undefined });
-      if (!pick) return;
+      if (!pick) {
+        // Cadangan clipboard internal: OS clipboard menolak tulis saat copy — paste tetap jalan di jendela ini.
+        if (internalClip.current) {
+          e.preventDefault();
+          pasteContent(internalClip.current, 'lakar');
+        }
+        return;
+      }
+      internalClip.current = undefined;
       e.preventDefault();
       if ('html' in pick) pasteContent(pick.html, 'html');
       else if ('figma' in pick) pasteContent(pick.figma, 'figma');
       else if ('pen' in pick) pasteContent(pick.pen, 'pen');
+      else if ('lakar' in pick) pasteContent(pick.lakar, 'lakar');
       else if ('text' in pick) pasteContent(pick.text, 'svg');
       else
         void pick.file.text().then(
@@ -1274,6 +1283,61 @@ export function Viewer({ slug }: { slug: string }) {
     },
     [slug],
   );
+  /** Clipboard internal saat navigator.clipboard menolak tulis (fokus/izin) — dipakai event paste sebagai cadangan. */
+  const internalClip = useRef<string | undefined>(undefined);
+  /**
+   * Ctrl/⌘+C / Ctrl/⌘+X (spec-clipboard-internal): pohon node terseleksi → envelope `{"$lakar":1,"nodes":[…]}`
+   * di text/plain, plus image/png untuk seleksi tunggal (aplikasi lain menerima gambarnya). Cut = copy + delete.
+   */
+  const copySelection = useCallback(
+    (cut: boolean) => {
+      const d = docRef.current;
+      const ids = selectionRef.current;
+      if (!d || !ids.length) return;
+      const nodes = ids.map((id) => findNode(d, id)).filter((n): n is RawNode => !!n);
+      if (!nodes.length) return;
+      const text = lakarEnvelope(nodes);
+      const write = async () => {
+        const items: Record<string, Blob> = { 'text/plain': new Blob([text], { type: 'text/plain' }) };
+        try {
+          // PNG hanya untuk satu node terpilih (aturan yang sama dengan Copy as PNG).
+          if (ids.length === 1 && !ids[0]!.includes('/')) {
+            const index = indexGeo(sceneRef.current?.() ?? []);
+            const node = index.get(ids[0]!);
+            if (node) {
+              let board = node;
+              while (board.parentId) {
+                const parent = index.get(board.parentId);
+                if (!parent) break;
+                board = parent;
+              }
+              const { blob } = await api.exportPng(slug, board.id, 2, node.id === board.id ? undefined : node.id);
+              items['image/png'] = blob;
+            }
+          }
+        } catch {
+          // PNG opsional — gagal ekspor tidak membatalkan copy.
+        }
+        try {
+          await navigator.clipboard.write([new ClipboardItem(items)]);
+          internalClip.current = undefined;
+        } catch {
+          try {
+            await navigator.clipboard.writeText(text);
+            internalClip.current = undefined;
+          } catch {
+            internalClip.current = text;
+          }
+        }
+        if (cut) {
+          const plan = planAction('delete', sceneRef.current?.() ?? [], ids);
+          if (plan && !('error' in plan)) void runPlan(plan, true);
+        } else setToastState({ message: `Copied ${nodes.length} layer${nodes.length === 1 ? '' : 's'}`, kind: 'info' });
+      };
+      void write();
+    },
+    [slug, runPlan],
+  );
   /** Jalankan aksi untuk `ids` (default seleksi): aksi tak berlaku → toast/diam; satu permintaan tulis sekaligus. */
   const runAction = useCallback(
     (kind: EditAction, ids?: string[]) => {
@@ -1378,6 +1442,11 @@ export function Viewer({ slug }: { slug: string }) {
         return;
       }
       if (!selectionRef.current.length) return;
+      if ('copy' in s || 'cut' in s) {
+        e.preventDefault();
+        copySelection('cut' in s);
+        return;
+      }
       if ('rename' in s) {
         e.preventDefault();
         setRenaming(selectionRef.current[selectionRef.current.length - 1]);
@@ -1450,7 +1519,7 @@ export function Viewer({ slug }: { slug: string }) {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [editable, runAction, runPlan, flushNudge, styledNodes]);
+  }, [editable, runAction, runPlan, flushNudge, styledNodes, copySelection]);
   // Kunci tampilan (tetap berlaku read-only): tab, komentar/kursor, outline, panel shortcut, present, F6.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
