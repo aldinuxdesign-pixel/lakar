@@ -35,9 +35,8 @@ describe('importLakar', () => {
   });
 
   it('akar tanpa x/y (anak flow): dibungkus kolom hug, urutan terjaga', () => {
-    const a = rect({ id: 'A', name: 'Pertama' });
-    const b = rect({ id: 'B', name: 'Kedua' });
-    delete a.x; delete a.y; delete b.x; delete b.y;
+    const { x: _ax, y: _ay, ...a } = rect({ id: 'A', name: 'Pertama' });
+    const { x: _bx, y: _by, ...b } = rect({ id: 'B', name: 'Kedua' });
     const { node } = importLakar(env([a, b]));
     expect(node).toMatchObject({ type: 'frame', layout: 'column', width: 'hug', height: 'hug' });
     expect(node.children!.map((c) => c.name)).toEqual(['Pertama', 'Kedua']);
