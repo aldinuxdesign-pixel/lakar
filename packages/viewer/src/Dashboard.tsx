@@ -15,7 +15,8 @@ import { activityHub } from './activity';
 import { api, errorText, OfflineError, type DaemonStatus, type DocSummary, type FolderState } from './api';
 import { openDoc } from './App';
 import { FileMenu, Menu, SHORTCUT, type MenuTarget } from './FileMenu';
-import { CONNECTIONS_HASH, docHash, fileErrorText, folderHash, inFolder, memberOf, parseSort, SETTINGS_HASH, SORT_KEYS, SORT_LABEL, sortDocs, type SortKey } from './files';
+import { CONNECTIONS_HASH, docHash, fileErrorText, folderHash, inFolder, memberOf, parseSort, SETTINGS_HASH, SORT_KEYS, SORT_LABEL, sortDocs, UPDATES_HASH, type SortKey } from './files';
+import { isDesktop, openExternal } from './desktop';
 import { dragSource, FolderItem, FolderMenu, FolderNameDialog, useDropTarget, type FolderMenuTarget } from './Folders';
 import { Connections } from './Connections';
 import { relativeTime } from './format';
@@ -35,6 +36,8 @@ type View = 'grid' | 'list';
 const VIEW_KEY = 'lakar.viewer.view';
 const SORT_KEY = 'lakar.viewer.sort';
 const CONNECT_KEY = 'lakar.viewer.connectCollapsed';
+// Tautan Feedback di footer sidebar → issues repo (per lakar-ui.pen Sidebar > Footer).
+const FEEDBACK_URL = 'https://github.com/fatmuh/lakar/issues';
 
 function stored(key: string): string | null {
   try {
@@ -762,7 +765,25 @@ export function Dashboard({
         </nav>
         <ConnectCard />
         <div className="sidebar-spacer" />
-        <footer className="sidebar-footer">{status ? `lakard ${status.version} · ${status.host}:${status.port}` : 'lakard'}</footer>
+        {/* Footer per lakar-ui.pen: tautan What's new (halaman Updates) dan Feedback (issues GitHub,
+            dibuka di browser sistem di desktop). */}
+        <footer className="sidebar-footer">
+          <a href={UPDATES_HASH}>What’s new</a>
+          <span aria-hidden="true">•</span>
+          <a
+            href={FEEDBACK_URL}
+            target="_blank"
+            rel="n"
+            onClick={(e) => {
+              if (isDesktop()) {
+                e.preventDefault();
+                void openExternal(FEEDBACK_URL);
+              }
+            }}
+          >
+            Feedback
+          </a>
+        </footer>
       </aside>
 
       {settingsPage ? (

@@ -264,6 +264,9 @@ jobs:
       HAS_UPDATER_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
     steps:
       - uses: actions/checkout@v6
+        with:
+          # Riwayat + tag diperlukan fallback release notes (git log sejak tag v* terakhir).
+          fetch-depth: 0
 
       - uses: actions/download-artifact@v4
         with:
@@ -303,10 +306,17 @@ jobs:
             tag="$GITHUB_REF_NAME"
             if [[ "$tag" != v* ]]; then tag="v$version"; fi
           fi
-          # Release notes (field "notes" → "What's new" di Settings → Updates). Best-effort: gagal (mis. dry run
-          # tanpa tag nyata) → warning dan latest.json terbit tanpa notes.
+          # Release notes (field "notes" → "What's new" di Settings → Updates). generate-notes dipanggil
+          # dengan previous_tag_name eksplisit (tag v* terakhir): inferensi otomatis GitHub bisa memilih
+          # rilis nightly yang sudah dihapus → panggilan gagal. Fallback: daftar commit sejak tag itu.
           notes_args=()
-          if gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" -f "tag_name=$tag" -q .body > dist/notes.txt 2>/dev/null && [ -s dist/notes.txt ]; then
+          prev_tag="$(git tag -l 'v*' --sort=-v:refname | grep -vx "$tag" | head -1)"
+          gen_args=(-f "tag_name=$tag")
+          [ -n "$prev_tag" ] && gen_args+=(-f "previous_tag_name=$prev_tag")
+          if gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" "${gen_args[@]}" -q .body > dist/notes.txt 2>/dev/null && [ -s dist/notes.txt ]; then
+            notes_args=(--notes-file dist/notes.txt)
+          elif [ -n "$prev_tag" ] && git log --no-merges --format='- %s' "$prev_tag..HEAD" > dist/notes.txt && [ -s dist/notes.txt ]; then
+            echo "::warning::generate-notes unavailable — release notes from git log since $prev_tag"
             notes_args=(--notes-file dist/notes.txt)
           else
             echo "::warning::Release notes unavailable for $tag; latest.json will have no notes"
