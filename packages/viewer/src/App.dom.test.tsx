@@ -177,3 +177,20 @@ describe('App — reporter fokus (PUT /viewer/focus)', () => {
     await waitFor(() => expect(focusBodies()).toEqual(['demo', 'demo']));
   });
 });
+
+describe('Dashboard — footer sidebar (lakar-ui.pen Sidebar > Footer)', () => {
+  it('footer berisi tautan What’s new → Updates dan Feedback → issues GitHub (bukan string versi daemon)', async () => {
+    daemon();
+    location.hash = '#/';
+    renderUi(<App />);
+    stream.hello();
+    await waitFor(() => expect(document.querySelector('main.body')).not.toBeNull());
+    const footer = document.querySelector('footer.sidebar-footer');
+    expect(footer).not.toBeNull();
+    const whatsNew = footer!.querySelector('a[href="#/settings/updates"]');
+    const feedback = footer!.querySelector('a[href="https://github.com/fatmuh/lakar/issues"]');
+    expect(whatsNew?.textContent).toBe('What’s new');
+    expect(feedback?.textContent).toBe('Feedback');
+    expect(footer!.textContent).not.toContain('lakard');
+  });
+});
