@@ -10407,3 +10407,990 @@ button.panel-tab:hover {
 .account-chip-signin {
   margin-left: auto;
 }
+
+/* ---- spec-design-batch item 1 (desain ui-polish-batch.pen o5ewg): aksi header Theme + state dialog impor ---- */
+.theme-header {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 0 12px 10px;
+}
+.theme-header-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.theme-header-btn:hover:not(:disabled) {
+  background: var(--surface-hover);
+}
+/* Fokus keyboard: cincin 2 px $accent, offset 0. */
+.theme-header-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 0;
+}
+.theme-header-btn:disabled {
+  border-color: transparent;
+  background: var(--input);
+  color: var(--text-muted);
+  cursor: default;
+}
+/* Tooltip Import: tampil sesudah 500 ms hover (atau segera saat fokus keyboard). */
+.theme-tip {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 5;
+  padding: 5px 8px;
+  border-radius: 6px;
+  background: #0f0f0f;
+  color: #f2f2f2;
+  font-size: 11px;
+  font-weight: 400;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  transition:
+    opacity 120ms linear,
+    visibility 0s linear 120ms;
+}
+.theme-header-btn:hover .theme-tip {
+  opacity: 1;
+  visibility: visible;
+  transition-delay: 500ms, 500ms;
+}
+.theme-header-btn:focus-visible .theme-tip {
+  opacity: 1;
+  visibility: visible;
+  transition-delay: 0s;
+}
+.css-import-dialog .code-body {
+  position: relative;
+}
+.css-import-drop {
+  position: absolute;
+  inset: 8px;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border: 1.5px dashed var(--accent);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--accent) 10%, var(--modal));
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 500;
+  pointer-events: none;
+}
+.css-import-hint {
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 32px 16px;
+  text-align: center;
+}
+.css-import-hint strong {
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 600;
+}
+.css-import-hint small {
+  color: var(--text-muted);
+}
+.css-import-banner {
+  display: flex;
+  gap: 10px;
+  margin: 10px 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--danger);
+  border-radius: 8px;
+  background: var(--danger-soft);
+  color: var(--text-secondary);
+  font-size: 11px;
+  line-height: 1.5;
+}
+.css-import-banner > svg {
+  flex: none;
+  margin-top: 2px;
+  color: var(--danger);
+}
+.css-import-banner strong {
+  display: block;
+  margin-bottom: 4px;
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 600;
+}
+.css-import-skips {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0 0 4px;
+  padding: 0;
+  list-style: none;
+}
+.css-import-skips li {
+  display: flex;
+  flex-direction: column;
+}
+.css-import-skips .mono {
+  color: var(--text-primary);
+}
+.css-import-stat.muted {
+  color: var(--text-muted);
+}
+/* Baris sumber yang dilewati di panel kode berkas: fill $danger-soft, gutter $danger. */
+.code-snippet > div.skipped {
+  background: var(--danger-soft);
+  box-shadow: inset 2px 0 0 var(--danger);
+}
+
+/* ---- spec-design-batch item 2 (desain T1eNQ8 + e1lVR): daftar track grid per sumbu + pita di canvas ---- */
+.grid-tracks-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.grid-tracks {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.grid-tracks-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+}
+.grid-tracks-title {
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 600;
+}
+.grid-tracks-count {
+  flex: 1;
+  color: var(--text-muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.grid-tracks-head .dp-icon-btn {
+  height: 24px;
+  width: 24px;
+}
+/* Daftar bergulir sesudah 8 baris (max-height 252) dengan fade 12 px atas/bawah. */
+.grid-tracks-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 252px;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+  mask-image: linear-gradient(to bottom, transparent 0, #000 12px, #000 calc(100% - 12px), transparent 100%);
+}
+.grid-tracks-list:not(:has(> :nth-child(9))) {
+  mask-image: none;
+}
+.grid-track {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  border-radius: 6px;
+}
+.grid-track.hot {
+  background: var(--surface-hover);
+}
+/* Metrik baris: h 28 · indeks 14 · pemilih jenis 70 · hapus 18 · jarak dalam 6; baris max minmax menjorok 96. */
+.grid-track-main {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 2px 0 4px;
+}
+.grid-track-index {
+  flex: none;
+  width: 14px;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.grid-track-kind {
+  flex: none;
+  width: 70px;
+  height: 24px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 5px;
+  background: var(--input);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 11px;
+}
+.grid-track-kind:focus-visible,
+.grid-track-remove:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 0;
+}
+.grid-track-field {
+  position: relative;
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  height: 24px;
+  padding: 0 6px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: var(--input);
+}
+.grid-track-field:focus-within {
+  border-color: var(--accent);
+}
+.grid-track-field.invalid {
+  border-color: var(--danger);
+}
+.grid-track-input {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 11px;
+}
+.grid-track-suffix {
+  flex: none;
+  color: var(--text-muted);
+  font-size: 10px;
+}
+.grid-track-error {
+  position: absolute;
+  top: calc(100% + 2px);
+  left: 0;
+  right: 0;
+  z-index: 2;
+  padding: 3px 6px;
+  border-radius: 4px;
+  background: var(--modal);
+  color: var(--danger);
+  font-size: 10.5px;
+  box-shadow: 0 4px 12px rgb(0 0 0 / 0.2);
+}
+.grid-track-remove {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.grid-track.hot .grid-track-remove:not(:disabled) {
+  color: var(--text-primary);
+}
+.grid-track-remove:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.grid-track-max {
+  display: flex;
+  padding: 0 26px 0 96px;
+}
+.grid-track-warn {
+  padding: 0 4px 2px 24px;
+  color: var(--warning);
+  font-size: 10.5px;
+  line-height: 1.4;
+}
+.grid-tracks-empty,
+.grid-tracks-mixed {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 6px 4px;
+  color: var(--text-muted);
+  font-size: 11px;
+  line-height: 1.45;
+}
+.grid-tracks-preview {
+  display: block;
+  padding: 4px 6px;
+  border-radius: 5px;
+  background: var(--input);
+  color: var(--text-secondary);
+  font-size: 10.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.grid-track-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 4;
+  pointer-events: none;
+}
+.grid-track-band {
+  position: fixed;
+  box-sizing: border-box;
+  border: 1px dashed var(--accent);
+  background: #3b82f610;
+}
+.grid-track-band.hot {
+  border-style: solid;
+  background: #3b82f62e;
+}
+.grid-track-chip {
+  position: absolute;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: var(--modal);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  line-height: 16px;
+  white-space: nowrap;
+}
+.grid-track-chip.col {
+  bottom: calc(100% + 4px);
+  left: 50%;
+  transform: translateX(-50%);
+}
+.grid-track-chip.row {
+  top: 50%;
+  right: calc(100% + 4px);
+  transform: translateY(-50%);
+}
+.grid-track-band.hot .grid-track-chip {
+  background: var(--accent);
+  color: #ffffff;
+}
+
+/* ---- spec-design-batch item 3 (desain kT7CL + L9M0S6): aksi entri History + dialog Compare with current ---- */
+/* Aksi entri lama tampil saat di-hover/terfokus (HistoryPanel `hot`); baris pilih fill $accent-soft r 8. */
+.history-entry.hot .history-select.clickable {
+  background: var(--accent-soft);
+}
+.history-actions .btn.ghost {
+  border-color: transparent;
+  background: transparent;
+}
+.history-actions .btn.ghost:hover:not(:disabled) {
+  background: var(--surface-hover);
+}
+/* Dialog 1000 × 680, radius 12; masuk opacity + scale .98 → 1, 160 ms. */
+.modal.compare-dialog {
+  display: flex;
+  flex-direction: column;
+  width: 1000px;
+  height: min(680px, calc(100vh - 32px));
+  padding: 0;
+  overflow: hidden;
+  animation: compare-in 160ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+@keyframes compare-in {
+  from {
+    opacity: 0;
+    transform: scale(0.98);
+  }
+}
+.compare-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--border);
+}
+.compare-titles {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+.compare-titles h2 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+.compare-titles span {
+  overflow: hidden;
+  color: var(--text-secondary);
+  font-size: 12px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.compare-revs {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-muted);
+}
+.compare-rev {
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 6px;
+  background: var(--input);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 22px;
+}
+.compare-rev.current {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.compare-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+}
+.compare-count {
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 22px;
+  font-variant-numeric: tabular-nums;
+}
+.compare-count.added {
+  background: var(--success-soft);
+  color: var(--success);
+}
+.compare-count.changed {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.compare-count.removed {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+.compare-across {
+  color: var(--text-secondary);
+}
+.compare-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-secondary);
+}
+.compare-body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+.compare-body.loading {
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.compare-boards {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 2px;
+  width: 220px;
+  padding: 10px 8px;
+  overflow-y: auto;
+  border-right: 1px solid var(--border);
+}
+.compare-boards-label {
+  padding: 8px 8px 4px;
+  color: var(--text-muted);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+.compare-board-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 30px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+.compare-board-row:hover {
+  background: var(--surface-hover);
+}
+.compare-board-row.active {
+  background: var(--accent-soft);
+}
+.compare-board-row.muted {
+  color: var(--text-secondary);
+}
+.compare-board-row:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.compare-board-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.compare-board-counts {
+  display: inline-flex;
+  gap: 4px;
+}
+.compare-board-counts .compare-count {
+  height: 18px;
+  padding: 0 5px;
+  font-size: 10px;
+  line-height: 18px;
+}
+.compare-main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  padding: 12px 16px;
+  overflow-y: auto;
+}
+.compare-panes {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+.compare-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  margin: 0;
+}
+.compare-pane figcaption {
+  color: var(--text-secondary);
+  font-size: 11px;
+}
+.compare-stage {
+  display: grid;
+  place-items: center;
+  height: 220px;
+  padding: 16px;
+  border-radius: 8px;
+  background: var(--canvas);
+  overflow: hidden;
+}
+.compare-stage.missing {
+  border: 1px dashed var(--border);
+  background: transparent;
+}
+.compare-stage-note {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-secondary);
+  font-size: 11px;
+  text-align: center;
+}
+.compare-stage-note strong {
+  color: var(--text-primary);
+  font-size: 12px;
+}
+.compare-shot {
+  position: relative;
+  max-width: 100%;
+  max-height: 100%;
+}
+.compare-shot img {
+  display: block;
+  max-width: 100%;
+  max-height: 188px;
+  border-radius: 4px;
+  animation: compare-fade 120ms linear both;
+}
+@keyframes compare-fade {
+  from {
+    opacity: 0;
+  }
+}
+.compare-hl {
+  position: absolute;
+  box-sizing: border-box;
+  border: 1.5px solid;
+  border-radius: 2px;
+  pointer-events: none;
+}
+.compare-hl.added {
+  border-color: var(--success);
+  background: color-mix(in srgb, var(--success) 10%, transparent);
+}
+.compare-hl.changed {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+.compare-skeleton {
+  width: 100%;
+  height: 100%;
+  border-radius: 6px;
+  opacity: 0;
+}
+.compare-skeleton.on {
+  opacity: 1;
+  background: linear-gradient(90deg, #2f2f2f 0%, #3a3a3a 50%, #2f2f2f 100%) 0 0 / 200% 100%;
+  animation: compare-shimmer 1.2s linear infinite;
+}
+@keyframes compare-shimmer {
+  to {
+    background-position: -200% 0;
+  }
+}
+.compare-empty {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 24px;
+  border: 1px dashed var(--border);
+  border-radius: 8px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  text-align: center;
+}
+.compare-empty strong {
+  color: var(--text-primary);
+  font-size: 13px;
+}
+.compare-changes-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+  font-size: 12px;
+}
+.compare-changes-head small {
+  color: var(--text-muted);
+}
+.compare-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  color: var(--text-muted);
+  font-size: 11px;
+}
+.compare-legend i {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+}
+.compare-legend i.added {
+  background: var(--success);
+}
+.compare-legend i.changed {
+  background: var(--accent);
+}
+.compare-legend i.removed {
+  background: var(--danger);
+}
+.compare-changes ul {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.compare-change {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 12px;
+}
+.compare-change:hover {
+  background: var(--surface-hover);
+}
+.compare-change-sign {
+  width: 12px;
+  font-weight: 700;
+  text-align: center;
+}
+.compare-change.added .compare-change-sign {
+  color: var(--success);
+}
+.compare-change.changed .compare-change-sign {
+  color: var(--accent);
+}
+.compare-change.removed .compare-change-sign {
+  color: var(--danger);
+}
+.compare-change-name {
+  max-width: 40%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.compare-change-type {
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 10px;
+}
+.compare-change-detail {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.compare-changes-empty {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+.compare-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--border);
+}
+.compare-note {
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+/* Reduced motion: dialog dan gambar hanya opacity; shimmer skeleton diam #2F2F2F. */
+@media (prefers-reduced-motion: reduce) {
+  .modal.compare-dialog {
+    animation-name: compare-fade;
+  }
+  .compare-skeleton.on {
+    background: #2f2f2f;
+    animation: none;
+  }
+}
+
+/* ---- spec-design-batch item 4 (desain YQarT + faoGf): tag kursor harness + model, kontras Codex, reduced motion ---- */
+.agent-cursor-who {
+  flex: none;
+}
+.agent-cursor-model {
+  min-width: 0;
+  overflow: hidden;
+  color: rgb(255 255 255 / 0.8);
+  font-weight: 500;
+  text-overflow: ellipsis;
+}
+/* Tag Codex: putih 11 px di #0EA5E9 ≈ 2.8:1 → fill tag #0284C7 (≈ 4.1:1) hanya di balik teks; pointer tetap $codex. */
+.agent-cursor.codex .agent-cursor-tag {
+  background: #0284c7;
+}
+/* Reduced motion: kursor masuk/keluar hanya opacity, 120 ms linear (bukan tanpa animasi); luncur tetap lompat. */
+@keyframes agent-cursor-fade-in {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes agent-cursor-fade-out {
+  to {
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .agent-cursor-body {
+    animation: agent-cursor-fade-in 120ms linear both;
+  }
+  .agent-cursor.exiting {
+    display: block;
+  }
+  .agent-cursor.exiting .agent-cursor-body {
+    animation: agent-cursor-fade-out 120ms linear both;
+  }
+}
+
+/* ---- spec-design-batch item 5 (desain c5NBC): grup CUSTOM strip frame-presets + dialog Custom size ---- */
+.frame-presets-anchor {
+  position: absolute;
+  left: 50%;
+  bottom: 76px;
+  z-index: 5;
+  transform: translateX(-50%);
+}
+.frame-presets-anchor > .frame-presets {
+  position: static;
+  transform: none;
+}
+.frame-preset-custom {
+  position: relative;
+  display: flex;
+}
+.frame-preset-custom > .frame-preset {
+  flex: 1;
+  min-width: 0;
+  padding-right: 24px;
+}
+/* × muncul saat baris di-hover/terfokus (hapus tanpa konfirmasi, toast Undo). */
+.frame-preset-remove {
+  position: absolute;
+  top: 50%;
+  right: 4px;
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-muted);
+  opacity: 0;
+  transform: translateY(-50%);
+  cursor: pointer;
+}
+.frame-preset-custom:hover .frame-preset-remove,
+.frame-preset-remove:focus-visible {
+  opacity: 1;
+}
+.frame-preset-remove:hover {
+  color: var(--text-primary);
+  background: var(--surface-hover);
+}
+.frame-preset-new {
+  justify-content: flex-start;
+  align-items: center;
+  gap: 6px;
+  color: var(--accent);
+}
+/* Dialog 8 px di atas strip, di tengahnya; masuk opacity + translateY 4 → 0, 150 ms. */
+.custom-size-dialog {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 8px);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 260px;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--modal);
+  box-shadow: 0 16px 40px #00000040;
+  transform: translateX(-50%);
+  animation: custom-size-in 150ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+@keyframes custom-size-in {
+  from {
+    opacity: 0;
+    translate: 0 4px;
+  }
+}
+.custom-size-title {
+  font-size: 13px;
+  font-weight: 600;
+}
+.custom-size-name,
+.custom-size-field {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: var(--input);
+  font-size: 12px;
+}
+.custom-size-name:focus-within,
+.custom-size-field:focus-within {
+  border-color: var(--accent);
+}
+.custom-size-field.invalid {
+  border-color: var(--danger);
+}
+.custom-size-name > span,
+.custom-size-field > span,
+.custom-size-field > small {
+  flex: none;
+  color: var(--text-muted);
+  font-size: 11px;
+}
+.custom-size-name input,
+.custom-size-field input {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 12px;
+}
+.custom-size-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.custom-size-row > .custom-size-field {
+  flex: 1;
+  min-width: 0;
+}
+.custom-size-hint {
+  color: var(--text-muted);
+  font-size: 11px;
+}
+.custom-size-error {
+  color: var(--danger);
+  font-size: 11px;
+}
+.custom-size-save {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.custom-size-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .custom-size-dialog {
+    animation-name: compare-fade;
+  }
+}
