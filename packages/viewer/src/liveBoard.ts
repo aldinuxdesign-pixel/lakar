@@ -5,7 +5,7 @@
 // Bukan `renderBoard`: cek ketat FONT_MISSING/ICON_UNKNOWN dan ukur tetap milik render daemon (acuan piksel PNG).
 // Font yang tidak dikenal tampil dengan fallback browser; ikon tanpa glyph tampil sebagai kotak kosong.
 import { fontRequests, iconKey, iconRefs, mountBoard, type FontFaceSource } from '@lakar/render';
-import type { IconGlyph, ResolvedBoardNode, ResolvedDocument } from '@lakar/schema';
+import { ANIMATION_PRESETS, type IconGlyph, type ResolvedBoardNode, type ResolvedDocument, type ResolvedChildNode } from '@lakar/schema';
 
 /** Base URL aset gambar (sama dengan halaman render daemon). */
 export const LIVE_ASSET_BASE = '/assets/';
@@ -115,7 +115,7 @@ const SHADOW_CSS = ':host{all:initial;display:block;contain:layout paint}.root{p
  * Mount board `boardId` dari dokumen ter-resolve ke shadow root `host` (dibuat sekali, open). Isi lama diganti.
  * Mengembalikan elemen board (`[data-lakar-id=boardId]`). Board tidak ada → exception dari `mountBoard`.
  */
-export function mountLive(host: HTMLElement, doc: ResolvedDocument, boardId: string, deps: RenderDeps): HTMLElement {
+export function mountLive(host: HTMLElement, doc: ResolvedDocument, boardId: string, deps: RenderDeps, opts: { animationMode?: 'canvas' | 'present' } = {}): HTMLElement {
   const d = host.ownerDocument;
   const shadow = host.shadowRoot ?? host.attachShadow({ mode: 'open' });
   let root = shadow.querySelector<HTMLElement>('.root');
@@ -126,7 +126,77 @@ export function mountLive(host: HTMLElement, doc: ResolvedDocument, boardId: str
     root.className = 'root';
     shadow.replaceChildren(style, root);
   }
-  return mountBoard(doc, boardId, root, { assetBase: LIVE_ASSET_BASE, icons: deps.icons });
+  const el = mountBoard(doc, boardId, root, { assetBase: LIVE_ASSET_BASE, icons: deps.icons, presets: ANIMATION_PRESETS, animationMode: opts.animationMode ?? 'canvas' });
+  installAnimationPlayback(host, shadow, el, doc, boardId);
+  return el;
+}
+
+
+// Pemutar animasi live: compiler CSS menangani load/hover/prototype; inView memakai satu observer per board.
+const OBSERVER = Symbol('lakarAnimationObserver');
+const VISIBILITY_HOOK = Symbol('lakarAnimationVisibility');
+const PAUSES = new Set<HTMLStyleElement>();
+const PAUSE_RULE = '[data-lakar-id]{animation-play-state:paused!important}';
+let userMotion = true;
+let editSuppressed = false;
+const syncMotionPause = () => {
+  for (const st of [...PAUSES]) {
+    if (!st.isConnected) PAUSES.delete(st);
+    else st.textContent = !userMotion || editSuppressed || st.ownerDocument.hidden ? PAUSE_RULE : '';
+  }
+};
+
+export const getPlayMotion = () => userMotion;
+
+/** Toggle Play motion sesi viewer (tidak dipersist). */
+export function setPlayMotion(play: boolean): void {
+  userMotion = play;
+  syncMotionPause();
+}
+
+/** Suppress animasi layer selama gestur edit agar transform sementara tidak melawan input pointer. */
+export function setEditMotionSuppressed(suppressed: boolean): void {
+  editSuppressed = suppressed;
+  syncMotionPause();
+}
+
+function animatedNodes(board: ResolvedBoardNode): Array<[string, string[]]> {
+  const out: Array<[string, string[]]> = [];
+  const walk = (n: ResolvedBoardNode | ResolvedChildNode) => {
+    const triggers = (n.animations ?? []).map((a) => a.trigger ?? 'load');
+    if (triggers.length) out.push([n.id, triggers]);
+    if ('children' in n) for (const c of n.children) walk(c);
+  };
+  walk(board);
+  return out;
+}
+
+function installAnimationPlayback(host: HTMLElement, shadow: ShadowRoot, boardEl: HTMLElement, doc: ResolvedDocument, boardId: string): void {
+  const board = doc.pages.flatMap((p) => p.children).find((b) => b.id === boardId);
+  const anyHost = host as unknown as Record<symbol, unknown>;
+  (anyHost[OBSERVER] as IntersectionObserver | undefined)?.disconnect();
+  if (!board) return;
+  const targets = animatedNodes(board).filter(([, triggers]) => triggers.includes('inView')).map(([id]) => boardEl.querySelector<HTMLElement>(`[data-lakar-id="${id}"]`)).filter((el): el is HTMLElement => !!el);
+  if (targets.length && 'IntersectionObserver' in host.ownerDocument.defaultView!) {
+    const io = new IntersectionObserver((entries) => {
+      for (const e of entries) {
+        if (e.isIntersecting) (e.target as HTMLElement).setAttribute('data-lakar-inview', '');
+        else (e.target as HTMLElement).removeAttribute('data-lakar-inview');
+      }
+    });
+    for (const el of targets) io.observe(el);
+    anyHost[OBSERVER] = io;
+  }
+  if (!anyHost[VISIBILITY_HOOK]) {
+    anyHost[VISIBILITY_HOOK] = true;
+    const style = host.ownerDocument.createElement('style');
+    shadow.appendChild(style);
+    PAUSES.add(style);
+    host.ownerDocument.addEventListener('visibilitychange', syncMotionPause);
+    syncMotionPause();
+  } else {
+    syncMotionPause();
+  }
 }
 
 /**
@@ -136,4 +206,4 @@ export function mountLive(host: HTMLElement, doc: ResolvedDocument, boardId: str
 export const boardSource = (hasDoc: boolean, previewing: boolean): 'live' | 'snapshot' => (hasDoc && !previewing ? 'live' : 'snapshot');
 
 /** Tanda tangan isi board ter-resolve: board di-mount ulang hanya bila berubah. */
-export const boardSignature = (board: ResolvedBoardNode | undefined): string => (board ? JSON.stringify(board) : '');
+export const boardSignature = (board: ResolvedBoardNode | undefined, keyframes?: unknown): string => (board ? JSON.stringify([board, keyframes ?? null]) : '');
