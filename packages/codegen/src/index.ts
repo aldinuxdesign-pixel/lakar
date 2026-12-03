@@ -2,7 +2,7 @@
 // React (TSX) dengan modul CSS atau kelas Tailwind v4, plus file token. Master menjadi komponen React tersendiri dan
 // instance menjadi pemakaiannya (story 3). Deps hanya `@lakar/schema`, `@lakar/render`, dan tipe `@lakar/ports` (AD-17); tanpa IO.
 // Deterministik: input sama → byte sama.
-import { type IconGlyph, type LakarDocument } from '@lakar/schema';
+import { breakpointBoards, type IconGlyph, type LakarDocument } from '@lakar/schema';
 import { componentsOf, Exporter, warningsOf } from './components.js';
 import { assignClassNames, emitCssModule, emitJsx, type CodegenTarget } from './emit.js';
 import { writeComponent, writeMain, type JChild, type JComponent } from './jsx.js';
@@ -10,6 +10,7 @@ import { NameAllocator, layerName, pascalName } from './names.js';
 import { tailwindThemeCss, tokensCss, tokenVarCollisions } from './tokens.js';
 import { buildTree, storedIndex, type CodegenWarning, type TreeCtx } from './tree.js';
 import { generateFlutter, type FlutterFontFace } from './flutter/index.js';
+import { breakpointMediaCss, breakpointUnsupportedWarning, hasResponsiveBreakpoints } from './breakpoints.js';
 import { exportAnimationCss, flutterAnimationWarnings } from './animation.js';
 
 export const PACKAGE = '@lakar/codegen';
@@ -22,6 +23,7 @@ export { camelName, pascalName } from './names.js';
 export { applySite, evalComponent, evalNodes, family, fullProps, normDecls, sameTree, siteDiff, type JChild, type JComponent } from './jsx.js';
 export { COMBOS_MAX } from './components.js';
 export { dtcgTokensJson, parseDtcgTokens } from './dtcg.js';
+export { breakpointMediaCss, breakpointUnsupportedWarning, declDiff, hasResponsiveBreakpoints } from './breakpoints.js';
 export { flutterTokensDart, generateFlutter, snakeName, FLUTTER_MIN_VERSION, TOKENS_FILE as FLUTTER_TOKENS_FILE, type FlutterFontFace, type FlutterOptions, type FlutterResult } from './flutter/index.js';
 
 /** Semua target `generateCode`: React (CSS module / Tailwind) dan Flutter (spec-flutter-codegen). */
@@ -136,7 +138,8 @@ export function generateCode(doc: LakarDocument, opts: CodegenOptions): CodegenR
   if (opts.target === 'flutter') {
     const r = generateFlutter(doc, opts);
     const tree = buildTree(doc, { nodeId: opts.nodeId, icons: opts.icons, assetBase: opts.assetBase, componentName: opts.componentName }, []);
-    return { ...r, warnings: [...r.warnings, ...flutterAnimationWarnings(doc, tree.node as import('@lakar/schema').AnyNode)] };
+    const bpWarnings = hasResponsiveBreakpoints(doc, opts.nodeId) ? [breakpointUnsupportedWarning(opts.nodeId, 'Flutter output is static per board')] : [];
+    return { ...r, warnings: [...r.warnings, ...flutterAnimationWarnings(doc, tree.node as import('@lakar/schema').AnyNode), ...bpWarnings] };
   }
   if (opts.components === false) return generateInline(doc, opts as CodegenOptions & { target: CodegenTarget });
   const m = exportModel(doc, opts);
@@ -156,7 +159,20 @@ export function generateCode(doc: LakarDocument, opts: CodegenOptions): CodegenR
   const animationWarnings: CodegenWarning[] = [];
   attachAnimation(files, animationWarnings, doc, m.animationNode, opts.target);
   addTokenFiles(files, doc, opts);
-  return { files, warnings: [...m.warnings, ...animationWarnings] };
+  const bpWarnings: CodegenWarning[] = [];
+  if (hasResponsiveBreakpoints(doc, opts.nodeId)) {
+    // Dokumen tanpa komponen harus tetap identik byte dengan components:false (kontrak lama). Karena pemetaan
+    // kelasnya sama, media query bisa dihitung lewat pohon inline lalu ditempel ke modul utama.
+    const noComponents = !m.main && m.components.length === 0;
+    if (opts.target === 'react-css' && noComponents) {
+      const tree = buildTree(doc, { nodeId: opts.nodeId, icons: opts.icons, assetBase: opts.assetBase, componentName: opts.componentName }, []);
+      const moduleFile = files.find((f) => f.path === `${m.name}.module.css`);
+      if (moduleFile) moduleFile.contents += breakpointMediaCss(doc, tree, assignClassNames(tree.root), bpWarnings);
+    } else {
+      bpWarnings.push(breakpointUnsupportedWarning(opts.nodeId, opts.target === 'react-tailwind' ? 'responsive utility variants are not emitted yet' : 'component extraction does not yet merge responsive overrides'));
+    }
+  }
+  return { files, warnings: [...m.warnings, ...animationWarnings, ...bpWarnings] };
 }
 
 /** Keluaran story 2: instance di-inline, satu berkas komponen. */
@@ -173,7 +189,11 @@ function generateInline(doc: LakarDocument, opts: CodegenOptions & { target: Cod
   const imports = css ? `import styles from './${name}.module.css';\n\n` : '\n';
   const tsx = `${header}${imports}export function ${name}() {\n  return (\n${emitJsx(tree.root, opts.target, classNames, 2)}\n  );\n}\n\nexport default ${name};\n`;
   const files: CodegenFile[] = [{ path: `${name}${opts.typescript === false ? '.jsx' : '.tsx'}`, contents: tsx }];
-  if (css) files.push({ path: `${name}.module.css`, contents: emitCssModule(tree.root, classNames) });
+  if (css) {
+    files.push({ path: `${name}.module.css`, contents: emitCssModule(tree.root, classNames) + breakpointMediaCss(doc, tree, classNames, warnings) });
+  } else if (hasResponsiveBreakpoints(doc, opts.nodeId)) {
+    warnings.push(breakpointUnsupportedWarning(opts.nodeId, 'responsive utility variants are not emitted yet'));
+  }
   attachAnimation(files, warnings, doc, tree.node as import('@lakar/schema').AnyNode, opts.target);
   addTokenFiles(files, doc, opts);
   return { files, warnings };
@@ -193,6 +213,9 @@ export function iconRefs(doc: LakarDocument, opts: Omit<CodegenOptions, 'target'
   const requested: TreeCtx['requested'] = new Map();
   if (opts.components === false) buildTree(doc, { nodeId: opts.nodeId }, [], requested);
   else exportModel(doc, { nodeId: opts.nodeId, componentName: opts.componentName, assetBase: opts.assetBase }, requested);
+  // Ikon hasil override breakpoint tidak tampak pada pohon base. Pindai setiap breakpoint base agar daemon/viewer
+  // me-resolve glyph yang dibutuhkan media query, bukan hanya glyph width dasar.
+  for (const bp of breakpointBoards(doc, opts.nodeId)) buildTree(doc, { nodeId: bp.id }, [], requested);
   return [...requested.values()].sort((a, b) => (a.lib === b.lib ? (a.icon < b.icon ? -1 : a.icon > b.icon ? 1 : 0) : a.lib < b.lib ? -1 : 1));
 }
 
