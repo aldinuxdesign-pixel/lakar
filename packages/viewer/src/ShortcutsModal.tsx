@@ -65,6 +65,8 @@ const GROUPS: { title: string; rows: readonly [string, string][] }[] = [
       [`] / [`, 'To front / to back'],
       [`${A}A H D W V S`, 'Align'],
       [`${A}${S}H V`, 'Distribute'],
+      [IS_MAC ? '⌃⌥T' : 'Ctrl+Alt+T', 'Tidy up'],
+      [`${S}S`, 'Put boards in a new section'],
       ['Arrows / ⇧Arrows', 'Nudge 1 / 10'],
       [`${A}Arrows`, 'Resize 1 (⇧ 10)'],
       [`${M}${A}↑↓`, 'Rotate 1° (⇧ 15°)'],
