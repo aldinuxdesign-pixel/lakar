@@ -13,6 +13,9 @@ export type AlignAction = 'align-left' | 'align-center' | 'align-right' | 'align
 export type DistributeAction = 'distribute-h' | 'distribute-v';
 /** Aksi komponen (epic komponen story 4): jadikan seleksi master, dan detach instance. */
 export type ComponentAction = 'create-component' | 'detach';
+/** Status layer paritas Figma (v20): Show/Hide ⇧⌘H, Lock/Unlock ⇧⌘L, Flip horizontal ⇧H / vertical ⇧V. */
+export type LayerStateAction = 'hide' | 'lock' | 'flip-h' | 'flip-v';
+export const LAYER_STATE_ACTIONS: readonly LayerStateAction[] = ['hide', 'lock', 'flip-h', 'flip-v'];
 /**
  * Paritas Figma (spec-canvas-shortcuts): `front`/`back` = ujung z (selain `forward`/`backward` satu langkah),
  * `wrap-frame` = bungkus dalam frame (mekanika group, nama "Frame"), `auto-layout`/`unlayout` = `layout` row ↔ none,
@@ -32,6 +35,7 @@ export type EditAction =
   | 'auto-layout'
   | 'unlayout'
   | 'fit-content'
+  | LayerStateAction
   | AlignAction
   | DistributeAction
   | ComponentAction;
@@ -52,6 +56,7 @@ export const EDIT_ACTIONS: readonly EditAction[] = [
   'auto-layout',
   'unlayout',
   'fit-content',
+  ...LAYER_STATE_ACTIONS,
   ...ALIGN_ACTIONS,
   ...DISTRIBUTE_ACTIONS,
   'create-component',
@@ -271,6 +276,23 @@ function planDuplicate(index: ReadonlyMap<string, GeoNode>, ids: readonly string
   return { ops, label: named('Duplicate', members), select: { refs } };
 }
 
+const STATE_KEY: Record<LayerStateAction, 'hidden' | 'locked' | 'flipX' | 'flipY'> = { hide: 'hidden', lock: 'locked', 'flip-h': 'flipX', 'flip-v': 'flipY' };
+
+/**
+ * Toggle status layer (Figma): Show/Hide dan Lock/Unlock — bila semua anggota sudah aktif → matikan, selain itu
+ * aktifkan semua (satu commit). Flip membalik tiap anggota sendiri-sendiri. `false` disimpan sebagai kunci dihapus.
+ */
+function planLayerState(index: ReadonlyMap<string, GeoNode>, ids: readonly string[], kind: LayerStateAction): PlanResult {
+  const members = topMost(index, ids).filter((m) => m.type !== 'board');
+  if (!members.length) return undefined;
+  const key = STATE_KEY[kind];
+  const flip = kind === 'flip-h' || kind === 'flip-v';
+  const allOn = members.every((m) => m[key] === true);
+  const ops: DocOp[] = members.map((m) => ({ op: 'update', id: m.id, patch: { [key]: (flip ? m[key] !== true : !allOn) ? true : null } }));
+  const verb = kind === 'hide' ? (allOn ? 'Show' : 'Hide') : kind === 'lock' ? (allOn ? 'Unlock' : 'Lock') : kind === 'flip-h' ? 'Flip horizontal' : 'Flip vertical';
+  return { ops, label: named(verb, members) };
+}
+
 function planDelete(index: ReadonlyMap<string, GeoNode>, ids: readonly string[]): PlanResult {
   const members = topMost(index, ids);
   if (!members.length) return undefined;
@@ -462,6 +484,11 @@ export function planAction(kind: EditAction, scene: readonly GeoNode[], ids: rea
     case 'distribute-h':
     case 'distribute-v':
       return planDistribute(index, ids, kind);
+    case 'hide':
+    case 'lock':
+    case 'flip-h':
+    case 'flip-v':
+      return planLayerState(index, ids, kind);
     default:
       return planAlign(index, ids, kind);
   }
@@ -499,6 +526,9 @@ export function actionState(scene: readonly GeoNode[], ids: readonly string[]): 
   const create = planCreateComponent(scene, index, ids);
   out['create-component'] = create !== undefined && !('error' in create);
   out.detach = planDetach(index, ids) !== undefined;
+  // Show/Hide, Lock, Flip: semua node anak (board tidak punya status ini).
+  const states = any && members.every((m) => m.type !== 'board');
+  for (const a of LAYER_STATE_ACTIONS) out[a] = states;
   return out;
 }
 
@@ -618,6 +648,8 @@ export function shortcutAction(e: ShortcutKey, { mac = IS_MAC }: { mac?: boolean
       // Ctrl/⌘+Shift+V paste over selection, Ctrl/⌘+Shift+R paste to replace (paritas Figma).
       if (e.code === 'KeyV') return { pasteOver: true };
       if (e.code === 'KeyR') return { pasteReplace: true };
+      if (e.code === 'KeyH') return { action: 'hide' };
+      if (e.code === 'KeyL') return { action: 'lock' };
       if (e.code === 'Comma' || e.code === 'Period') return { textStyle: `size${e.code === 'Comma' ? '-' : '+'}` };
       return undefined;
     }
@@ -645,6 +677,8 @@ export function shortcutAction(e: ShortcutKey, { mac = IS_MAC }: { mac?: boolean
     if (e.key === 'Tab') return { sibling: -1 };
     if (e.code === 'KeyX') return { swapFill: true };
     if (e.code === 'KeyA') return { action: 'auto-layout' };
+    if (e.code === 'KeyH') return { action: 'flip-h' };
+    if (e.code === 'KeyV') return { action: 'flip-v' };
     if (e.key === 'Enter') return { parent: true };
     const big = ARROWS[e.key];
     if (big) return { nudge: [big[0] * 10, big[1] * 10] };

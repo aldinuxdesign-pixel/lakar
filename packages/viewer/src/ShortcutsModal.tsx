@@ -66,6 +66,9 @@ const GROUPS: { title: string; rows: readonly [string, string][] }[] = [
       [`${A}Arrows`, 'Resize 1 (⇧ 10)'],
       [`${M}${A}↑↓`, 'Rotate 1° (⇧ 15°)'],
       [`${S}X`, 'Swap fill and stroke'],
+      [`${S}H / ${S}V`, 'Flip horizontal / vertical'],
+      [`${M}${S}H`, 'Show / hide'],
+      [`${M}${S}L`, 'Lock / unlock'],
     ],
   },
   {

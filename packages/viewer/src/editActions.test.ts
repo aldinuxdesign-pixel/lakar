@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Box, GeoNode } from './gesture.js';
 import { actionState, enterChildId, nudgeNodes, nudgeOps, normalizeEditedText, parentIdOf, planAction, resizeOps, rotateOps, selectAllIds, selectInverseIds, selectionAfter, shortcutAction, siblingIdOf, swapFillOps, textEditPlan, textStyleOps, topMost, viewShortcut } from './editActions.js';
-import { indexGeo } from './gesture.js';
+import { hitPath, indexGeo, marqueeSelect } from './gesture.js';
 
 const node = (id: string, box: Box, opts: Partial<GeoNode> = {}): GeoNode => ({
   id,
@@ -803,5 +803,39 @@ describe('duplikat menomori ulang nama bawaan (paritas Figma)', () => {
     const plan = planAction('duplicate', [board], ['F1', 'H'], undefined, layerNamer(doc));
     if (!plan || !('ops' in plan)) throw new Error('tanpa plan');
     expect(plan.ops.map((o) => (o as { patch?: { name?: string } }).patch?.name)).toEqual(['Frame 2', undefined]);
+  });
+});
+describe('status layer (hide/lock/flip, v20)', () => {
+  it('hide/lock: aktifkan semua bila ada yang belum, matikan bila semua sudah', () => {
+    const s = scene();
+    expect(planAction('hide', s, ['A', 'C'])).toMatchObject({ ops: [{ op: 'update', id: 'A', patch: { hidden: true } }, { op: 'update', id: 'C', patch: { hidden: true } }], label: expect.stringMatching(/^Hide/) });
+    s[0]!.children[0]!.locked = true;
+    expect(planAction('lock', s, ['A', 'C'])).toMatchObject({ ops: [{ patch: { locked: true } }, { patch: { locked: true } }] });
+    s[0]!.children[1]!.locked = true;
+    expect(planAction('lock', s, ['A', 'C'])).toMatchObject({ ops: [{ patch: { locked: null } }, { patch: { locked: null } }], label: expect.stringMatching(/^Unlock/) });
+  });
+  it('flip membalik tiap anggota sendiri', () => {
+    const s = scene();
+    s[0]!.children[0]!.flipX = true;
+    expect(planAction('flip-h', s, ['A', 'C'])).toMatchObject({ ops: [{ id: 'A', patch: { flipX: null } }, { id: 'C', patch: { flipX: true } }] });
+    expect(planAction('flip-v', s, ['C'])).toMatchObject({ ops: [{ id: 'C', patch: { flipY: true } }] });
+  });
+  it('board tidak punya status layer; shortcut memetakan ⇧⌘H/⇧⌘L/⇧H/⇧V', () => {
+    expect(actionState(scene(), ['B1'])).toMatchObject({ hide: false, lock: false, 'flip-h': false });
+    expect(actionState(scene(), ['A'])).toMatchObject({ hide: true, lock: true, 'flip-h': true, 'flip-v': true });
+    expect(planAction('hide', scene(), ['B1'])).toBeUndefined();
+    const k = (code: string, o: Partial<{ ctrlKey: boolean; metaKey: boolean; shiftKey: boolean }>) => shortcutAction({ key: code.slice(3).toLowerCase(), code, ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, ...o });
+    expect(k('KeyH', { metaKey: true, shiftKey: true })).toEqual({ action: 'hide' });
+    expect(k('KeyL', { ctrlKey: true, shiftKey: true })).toEqual({ action: 'lock' });
+    expect(k('KeyH', { shiftKey: true })).toEqual({ action: 'flip-h' });
+    expect(k('KeyV', { shiftKey: true })).toEqual({ action: 'flip-v' });
+  });
+  it('hit-test dan marquee melewati layer tersembunyi/terkunci', () => {
+    const s = scene();
+    expect(hitPath(s, { x: 130, y: 140 }).map((n) => n.id)).toEqual(['B1', 'A']);
+    s[0]!.children[0]!.locked = true;
+    expect(hitPath(s, { x: 130, y: 140 }).map((n) => n.id)).toEqual(['B1']);
+    s[0]!.children[1]!.hidden = true;
+    expect(marqueeSelect(s[0]!.children, { x: 110, y: 120, w: 200, h: 60 })).not.toContain('C');
   });
 });

@@ -1246,8 +1246,9 @@ export function Canvas({
       if (e.code === 'Space' && !e.shiftKey) {
         setSpaceHeld(true);
         if (e.target === document.body) e.preventDefault();
-      } else if (e.key === 'v' || e.key === 'V') setTool('select');
-      else if (e.key === 'h' || e.key === 'H') setTool('hand');
+      } else if ((e.key === 'v' || e.key === 'V') && !e.shiftKey) setTool('select');
+      // ⇧H / ⇧V = flip (Viewer, paritas Figma), bukan ganti tool.
+      else if ((e.key === 'h' || e.key === 'H') && !e.shiftKey) setTool('hand');
       else if (insertKey && !e.shiftKey) {
         if (canInsert) setTool(insertKey);
       } else if ((e.key === 'p' || e.key === 'P') && !e.shiftKey) {

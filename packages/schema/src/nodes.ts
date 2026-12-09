@@ -290,6 +290,13 @@ const effectShape = {
   backdropBlur: Size.optional(),
   rotation: Px.optional(),
   shadows: z.array(Shadow).optional(),
+  /** Cermin horizontal/vertikal (paritas Figma ⇧H/⇧V, v20): `scale(-1,1)`/`scale(1,-1)` sesudah rotasi. */
+  flipX: z.boolean().optional(),
+  flipY: z.boolean().optional(),
+  /** Disembunyikan (Figma ⇧⌘H, v20): tidak dirender dan tidak mengambil ruang di auto layout. */
+  hidden: z.boolean().optional(),
+  /** Dikunci (Figma ⇧⌘L, v20): tidak bisa dipilih/digeser di kanvas; hanya perilaku editor, render tidak berubah. */
+  locked: z.boolean().optional(),
 };
 
 /** Visual tanpa radius (ellipse, path). */
