@@ -13594,3 +13594,69 @@ button.panel-tab:hover {
   left: -16px;
   top: calc(100% + 2px);
 }
+/* Quick actions (⌘/, paritas Figma): input di atas, daftar hasil berkelompok, item aktif disorot. */
+.modal.quick-actions {
+  width: 520px;
+  padding: 8px;
+  align-self: flex-start;
+  margin-top: 12vh;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+.quick-input {
+  width: 100%;
+  height: 36px;
+  padding: 0 10px;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 13px;
+  outline: none;
+}
+.quick-list {
+  max-height: 360px;
+  overflow-y: auto;
+  padding-top: 4px;
+}
+.quick-group {
+  padding: 8px 10px 4px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+.quick-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 6px;
+  font-size: 12px;
+  color: var(--text-primary);
+  cursor: default;
+}
+.quick-item.active {
+  background: var(--accent);
+  color: #fff;
+}
+.quick-item.disabled {
+  opacity: 0.45;
+}
+.quick-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.quick-hint {
+  flex: none;
+  font-size: 11px;
+  opacity: 0.7;
+}
+.quick-empty {
+  padding: 16px 10px;
+  font-size: 12px;
+  color: var(--text-muted);
+}

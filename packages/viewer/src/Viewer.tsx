@@ -76,7 +76,8 @@ import {
   type EditPlan,
   type StyledNode,
 } from './editActions';
-import { EditMenu } from './EditMenu';
+import { ACTION_META, EditMenu } from './EditMenu';
+import { QuickActions, type QuickItem } from './QuickActions';
 import { presentHash } from './files';
 import { EMPTY_STACKS, recordCommit, settleStep, takeStep, type UndoStacks } from './undoHistory';
 import { attachSelectionReporter } from './selectionSync';
@@ -462,6 +463,7 @@ export function Viewer({ slug }: { slug: string }) {
   const [cursorsHidden, setCursorsHidden] = useState(false);
   const [outline, setOutline] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [quickOpen, setQuickOpen] = useState(false);
   /** ID layer yang sedang di-rename inline di pohon Layers (Ctrl/⌘+R). */
   const [renaming, setRenaming] = useState<string | undefined>(undefined);
   /** Baris Layers di bawah pointer: layer itu disorot di canvas (paritas Figma). */
@@ -2076,6 +2078,7 @@ export function Viewer({ slug }: { slug: string }) {
       else if (v.view === 'cursors') setCursorsHidden((h) => !h);
       else if (v.view === 'outline') setOutline((o) => !o);
       else if (v.view === 'shortcuts') setShortcutsOpen((o) => !o);
+      else if (v.view === 'quick-actions') setQuickOpen((o) => !o);
       else if (v.view === 'present') location.hash = presentHash(slug);
       else if (v.view === 'focus-cycle') cycleFocusRegion();
     };
@@ -2312,6 +2315,37 @@ export function Viewer({ slug }: { slug: string }) {
   /** Pohon Layers dari dokumen ter-resolve (isi instance bisa dibuka); resolve gagal → board tersimpan. */
   const treeBoards = ((resolvedShown?.pages.find((p) => p.id === page?.id)?.children ?? page?.children ?? []) as unknown as TreeNode[]);
   /** Pilih halaman dari Pages: seleksi di halaman lain dilepas (Inspect tidak menampilkan node yang tidak terlihat). */
+  /** Item Quick actions (⌘/): aksi edit (status dari seleksi saat ini), clipboard, seleksi, tampilan, halaman, layer. */
+  const quickItems = (): QuickItem[] => {
+    const scene = sceneRef.current?.() ?? [];
+    const enabled = editable && !preview ? actionState(scene, selection) : NO_ACTIONS;
+    const out: QuickItem[] = EDIT_ACTIONS.map((a) => ({ id: `a:${a}`, label: ACTION_META[a].label, group: 'Actions', hint: ACTION_META[a].shortcut ?? ACTION_META[a].hint, disabled: !enabled[a], run: () => runAction(a) }));
+    const MOD = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl+';
+    out.push(
+      { id: 'c:copy', label: 'Copy', group: 'Clipboard', hint: `${MOD}C`, disabled: !selection.length, run: () => copySelection(false) },
+      { id: 'c:paste', label: 'Paste', group: 'Clipboard', hint: `${MOD}V`, disabled: !editable || !!preview, run: () => void pasteFromMenu() },
+      { id: 's:all', label: 'Select all', group: 'Selection', hint: `${MOD}A`, run: () => setSelection(selectAllIds(sceneRef.current?.() ?? [], selectionRef.current)) },
+      { id: 's:inverse', label: 'Select inverse', group: 'Selection', disabled: !selection.length, run: () => setSelection(selectInverseIds(sceneRef.current?.() ?? [], selectionRef.current)) },
+      {
+        id: 's:similar',
+        label: 'Select matching layers',
+        group: 'Selection',
+        disabled: !selection.length,
+        run: () => {
+          const dd = docRef.current;
+          if (dd) setSelection(selectSimilarIds(sceneRef.current?.() ?? [], selectionRef.current, (id) => similarSig(findNode(dd, id))));
+        },
+      },
+      { id: 'v:shortcuts', label: 'Keyboard shortcuts', group: 'View', run: () => setShortcutsOpen(true) },
+      { id: 'v:outline', label: 'Toggle outline mode', group: 'View', run: () => setOutline((o) => !o) },
+      { id: 'v:comments', label: 'Show/hide comments', group: 'View', run: () => setCommentsHidden((h) => !h) },
+      { id: 'v:proto', label: 'Switch Design / Prototype', group: 'View', run: () => setTab((t) => (t === 'prototype' ? 'design' : 'prototype')) },
+      { id: 'v:present', label: 'Present', group: 'View', run: () => (location.hash = presentHash(slug)) },
+    );
+    for (const pg of d.pages) out.push({ id: `p:${pg.id}`, label: `Go to ${pg.name}`, group: 'Pages', run: () => choosePage(pg.id) });
+    for (const info of index.values()) if (!info.id.includes('/')) out.push({ id: `l:${info.id}`, label: info.name, group: 'Layers', hint: info.type, run: () => select(info.id) });
+    return out;
+  };
   const choosePage = (id: string) => {
     setPageId(id);
     const i = d.pages.findIndex((p) => p.id === id);
@@ -2882,6 +2916,7 @@ export function Viewer({ slug }: { slug: string }) {
       )}
       {restoreAsk && <RestoreDialog entry={restoreAsk} busy={restoring} error={restoreError} onCancel={() => !restoring && setRestoreAsk(undefined)} onConfirm={() => restore(restoreAsk)} />}
       {shortcutsOpen && <ShortcutsModal onClose={() => setShortcutsOpen(false)} />}
+      {quickOpen && <QuickActions items={quickItems()} onClose={() => setQuickOpen(false)} />}
     </div>
   );
 }

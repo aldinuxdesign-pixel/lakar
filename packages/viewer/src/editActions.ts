@@ -699,7 +699,7 @@ export function shortcutAction(e: ShortcutKey, { mac = IS_MAC }: { mac?: boolean
 }
 
 /** Kunci tampilan (tetap berlaku saat dokumen read-only): tab panel, komentar/kursor, outline, shortcuts, present, siklus fokus. */
-export type ViewKey = 'tab' | 'toggle-proto' | 'present' | 'comments' | 'cursors' | 'outline' | 'shortcuts' | 'focus-cycle';
+export type ViewKey = 'tab' | 'toggle-proto' | 'present' | 'comments' | 'cursors' | 'outline' | 'shortcuts' | 'focus-cycle' | 'quick-actions';
 
 /**
  * Shortcut level tampilan (spec-canvas-shortcuts): Shift+E tab Design↔Prototype, Alt+Digit1..4 tab panel ke-N,
@@ -713,6 +713,8 @@ export function viewShortcut(e: ShortcutKey): { view: ViewKey; tab?: number } | 
   if (mod && e.altKey && (e.key === '\\' || e.code === 'Backslash')) return { view: 'cursors' };
   if (mod && e.shiftKey && !e.altKey && e.code === 'KeyO') return { view: 'outline' };
   if (mod && e.shiftKey && !e.altKey && (e.key === '?' || e.code === 'Slash')) return { view: 'shortcuts' };
+  // ⌘/ / Ctrl+/ (Figma Quick actions).
+  if (mod && !e.shiftKey && !e.altKey && (e.key === '/' || e.code === 'Slash')) return { view: 'quick-actions' };
   if (e.shiftKey && !mod && !e.altKey) {
     if (e.code === 'KeyE') return { view: 'toggle-proto' };
     if (e.code === 'KeyC') return { view: 'comments' };
