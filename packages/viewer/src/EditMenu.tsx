@@ -107,7 +107,7 @@ export function EditMenu({
   /** Section board (spec-section-groups): nama section bersama board terpilih (null = campuran/tanpa) + setter. */
   onSection?: { current: string | null; set: (name: string | null) => void } | undefined;
   /** Copy/Paste di kepala menu (paritas Figma). `copy` null = nonaktif (tanpa seleksi). */
-  clipboard?: { copy: (() => void) | null; paste: (() => void) | null } | undefined;
+  clipboard?: { copy: (() => void) | null; paste: (() => void) | null; copySvg?: (() => void) | null; copyCss?: (() => void) | null } | undefined;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const subRef = useRef<HTMLDivElement>(null);
@@ -208,6 +208,16 @@ export function EditMenu({
                 <span className="menu-shortcut" aria-hidden="true">{mod('C')}</span>
               </button>
             </div>
+            {(['copySvg', 'copyCss'] as const).map((k) =>
+              clipboard[k] === undefined ? null : (
+                <div key={k} className="menu-group" role="none">
+                  <button type="button" role="menuitem" className="menu-item" disabled={!clipboard[k]} onMouseEnter={() => setSub(undefined)} onClick={() => (onClose(), clipboard[k]?.())}>
+                    <Icon name={k === 'copySvg' ? 'image' : 'codeXml'} size={15} />
+                    <span className="menu-label">{k === 'copySvg' ? 'Copy as SVG' : 'Copy as CSS'}</span>
+                  </button>
+                </div>
+              ),
+            )}
             <div className="menu-group" role="none">
               <button type="button" role="menuitem" className="menu-item" disabled={!clipboard.paste} onMouseEnter={() => setSub(undefined)} onClick={() => (onClose(), clipboard.paste?.())}>
                 <Icon name="clipboardPaste" size={15} />
