@@ -1,7 +1,7 @@
 // Op komponen (epic komponen story 3, AD-12 + AD-8): matriks spec komponen-3-ops — setComponent, override lewat
 // alamat komposit, resetOverride, slot, detach, hapus master yang men-detach instance, dan invers bolak-balik.
 import { describe, expect, it } from 'vitest';
-import { LakarError, instanceIssues, resolveDocument, type DocOp, type LakarDocument } from '@lakar/schema';
+import { LakarError, instanceIssues, resolveDocument, type BoardNode, type DocOp, type LakarDocument } from '@lakar/schema';
 import { applyOps, beginTransaction, createDocument, transact } from './index.js';
 
 const seeded = (seed = 42) => {
@@ -302,7 +302,7 @@ describe('detach dan hapus master', () => {
     expect(done.doc.rev).toBe(prep.doc.rev + 1);
     expect(stored(done.doc, f.m)).toBeUndefined();
     expect(instancesOf(done.doc, f.m)).toEqual([]);
-    const home = done.doc.pages[0]!.children[0]!;
+    const home = done.doc.pages[0]!.children[0]! as BoardNode;
     expect(home.children.map((c) => c.type)).toEqual(['frame', 'frame']);
     expect(home.children.map((c) => shape(effective(done.doc, c.id)))).toEqual(before);
   });
@@ -345,7 +345,7 @@ describe('detach dan hapus master', () => {
     const { done } = await roundTrip(doc, [{ op: 'remove', id: wrap }]);
     expect(stored(done.doc, inner)).toBeUndefined();
     expect(instancesOf(done.doc, f.m)).toEqual([]);
-    expect(done.doc.pages[0]!.children[0]!.children.map((c) => c.type)).toEqual(['frame', 'frame']);
+    expect((done.doc.pages[0]!.children[0] as BoardNode).children.map((c) => c.type)).toEqual(['frame', 'frame']);
   });
 });
 

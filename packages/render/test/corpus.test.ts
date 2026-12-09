@@ -3,7 +3,7 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { resolveDocument, type ResolvedFrameNode } from '@lakar/schema';
+import { resolveDocument, type ResolvedBoardNode, type ResolvedFrameNode } from '@lakar/schema';
 import { vectorToSvg } from '../src/svg.js';
 // Tes boleh memakai core lewat path relatif (manifest render TIDAK bergantung pada @lakar/core).
 import { parseDocument } from '../../core/src/index.js';
@@ -86,7 +86,7 @@ describe.skipIf(!browserInstalled)('korpus dokumen: render setiap board', () => 
     const c = v6().find((x) => x.boardId === boardId)!;
     const { result, png } = await render(c.doc, c.boardId, faces);
     expect(result.ok).toBe(true);
-    const board = c.doc.pages.flatMap((p) => p.children).find((b) => b.id === boardId)!;
+    const board = c.doc.pages.flatMap((p) => p.children).find((b) => b.id === boardId)! as ResolvedBoardNode;
     const frame = board.children[0] as ResolvedFrameNode;
     const out = vectorToSvg(frame);
     expect(out.dropped).toEqual([]);

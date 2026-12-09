@@ -56,6 +56,47 @@ export function mountBoardNode(board: BoardNode, root: HTMLElement, ctx: RenderC
   return el;
 }
 
+/**
+ * Mount node bebas (v20, anak non-board halaman) ke `root` (ganti isinya): tanpa latar dan clip board, ukuran
+ * mengikuti node (angka atau hug). Posisi halaman (x/y) milik pemanggil — node dirender sebagai anak flow di
+ * pembungkus `data-lakar-root`. Mengembalikan elemen node (ber-`data-lakar-id`), seperti `mountBoardNode`.
+ */
+export function mountRootNode(node: ChildNode, root: HTMLElement, ctx: RenderContext = DEFAULT_CTX): HTMLElement {
+  const d = root.ownerDocument;
+  const wrap = d.createElement('div');
+  wrap.setAttribute('data-lakar-root', node.id);
+  applyDecls(wrap.style, [
+    ['position', 'relative'],
+    ['display', 'flex'],
+    ['flex-direction', 'column'],
+    ['align-items', 'flex-start'],
+    ['width', 'max-content'],
+    ['height', 'max-content'],
+    ['isolation', 'isolate'],
+  ]);
+  const { position: _position, x: _x, y: _y, ...flow } = node as ChildNode & { position?: unknown; x?: unknown; y?: unknown };
+  appendChildren(d, wrap, [flow as ChildNode], { layout: 'column', scrollY: 0 }, undefined, ctx);
+  const animated = compileAnimationCss(rootContainer(node), {
+    keyframes: ctx.keyframes,
+    presets: ctx.presets ?? {},
+    mode: ctx.animationMode ?? 'canvas',
+    ...(ctx.animationTimeMs !== undefined ? { timeMs: ctx.animationTimeMs } : {}),
+    ...(ctx.prototypeAnimations !== undefined ? { prototype: ctx.prototypeAnimations } : {}),
+  });
+  if (animated.css) {
+    const style = d.createElement('style');
+    style.setAttribute('data-lakar-animations', '');
+    style.textContent = animated.css;
+    root.replaceChildren(style, wrap);
+  } else root.replaceChildren(wrap);
+  return wrap.firstElementChild as HTMLElement;
+}
+
+/** Pembungkus semu node bebas untuk penelusur berbasis board (font, aset, ikon, animasi): satu anak = node itu. */
+export function rootContainer(node: ChildNode): BoardNode {
+  return { type: 'board', id: node.id, name: node.name, x: 0, y: 0, width: 0, height: 'hug', children: [node] } as unknown as BoardNode;
+}
+
 function appendChildren(
   d: Document,
   el: HTMLElement,

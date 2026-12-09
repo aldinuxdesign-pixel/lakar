@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
+  normAngle,
+  rotateDelta,
   boxFrom,
   committedBox,
   dropContainer,
+  duplicateOps,
   hitPath,
   indexGeo,
   marqueeNested,
@@ -14,6 +17,8 @@ import {
   reparentOps,
   reparentPlan,
   resizeBox,
+  resizeBoxMod,
+  lockAxis,
   resizeOp,
   scaleBox,
   SECTION_PAD,
@@ -304,7 +309,7 @@ describe('reparent drop (spec-figma-parity-next §D)', () => {
     expect(ops[1]).toEqual({ op: 'update', id: 'Abs', patch: { position: null, x: null, y: null } });
   });
 
-  it('anak flow keluar kontainer → absolute di board (pop out), kanvas kosong → kembali (none)', () => {
+  it('anak flow keluar kontainer → absolute di board (pop out), kanvas kosong → node bebas (page, v20)', () => {
     const [b1] = makeBoards();
     const a = b1.children[0]!.children[0]!; // kartu A, anak flow Row1
     const p = { x: 280, y: 240 };
@@ -315,8 +320,17 @@ describe('reparent drop (spec-figma-parity-next §D)', () => {
       { op: 'move', id: 'A', parentId: 'B1' },
       { op: 'update', id: 'A', patch: { position: 'absolute', x: 250, y: 200 } },
     ]);
-    // Di luar semua kontainer: tanpa op (drop memulihkan urutan flow).
-    expect(reparentOps(a, db, reparentPlan([], a, db, { x: 450, y: 400 }))).toEqual([]);
+    // Di luar semua kontainer (paritas Figma): keluar ke halaman jadi node bebas di koordinat halaman.
+    expect(reparentOps(a, db, reparentPlan([], a, db, { x: 450, y: 400 }))).toEqual([
+      { op: 'move', id: 'A', parentId: null },
+      {
+        op: 'update',
+        id: 'A',
+        patch: { position: 'absolute', x: 250, y: 200, constraints: null },
+      },
+    ]);
+    // Space ditahan: reparent ditekan — tetap di parent.
+    expect(reparentOps(a, db, reparentPlan([], a, db, { x: 450, y: 400 }, true))).toEqual([]);
   });
 
   it('reorder dalam parent sendiri tetap plan flow (target sama → tanpa op)', () => {
@@ -408,5 +422,125 @@ describe('reparent drop (spec-figma-parity-next §D)', () => {
     expect(sectionDrop(regions, { x: -10, y: 10 })).toBe('Header');
     // Kanvas kosong di luar section → undefined → op mengirim section:null.
     expect(sectionDrop(regions, { x: 20, y: 500 })).toBeUndefined();
+  });
+});
+
+describe('resizeBoxMod (modifier resize seperti Figma)', () => {
+  const b = { x: 100, y: 100, w: 200, h: 100 };
+  it('tanpa modifier sama dengan resizeBox', () => {
+    for (const h of ['n', 'e', 's', 'w', 'ne', 'nw', 'se', 'sw'] as const) expect(resizeBoxMod(b, h, 30, -20)).toEqual(resizeBox(b, h, 30, -20));
+  });
+  it('Shift di sudut: rasio 2:1 dijaga mengikuti sumbu dengan skala terbesar, sudut berlawanan tetap', () => {
+    expect(resizeBoxMod(b, 'se', 100, 10, { aspect: true })).toEqual({
+      x: 100,
+      y: 100,
+      w: 300,
+      h: 150,
+    });
+    expect(resizeBoxMod(b, 'nw', -10, -100, { aspect: true })).toEqual({
+      x: -100,
+      y: 0,
+      w: 400,
+      h: 200,
+    });
+  });
+  it('Shift di sisi: sisi lain ikut berskala, simetris terhadap pusatnya', () => {
+    expect(resizeBoxMod(b, 'e', 100, 0, { aspect: true })).toEqual({
+      x: 100,
+      y: 75,
+      w: 300,
+      h: 150,
+    });
+    expect(resizeBoxMod(b, 's', 0, 50, { aspect: true })).toEqual({
+      x: 50,
+      y: 100,
+      w: 300,
+      h: 150,
+    });
+  });
+  it('Alt: kedua sisi bergerak, pusat tetap; Alt+Shift: pusat dan rasio', () => {
+    expect(resizeBoxMod(b, 'e', 20, 0, { center: true })).toEqual({
+      x: 80,
+      y: 100,
+      w: 240,
+      h: 100,
+    });
+    expect(resizeBoxMod(b, 'se', 50, 0, { center: true, aspect: true })).toEqual({ x: 50, y: 75, w: 300, h: 150 });
+  });
+  it('ukuran minimum 1', () => {
+    expect(resizeBoxMod(b, 'e', -500, 0, { center: true }).w).toBe(1);
+  });
+});
+
+describe('lockAxis (Shift saat geser)', () => {
+  it('sumbu dengan perpindahan terbesar menang', () => {
+    expect(lockAxis({ x: 30, y: -10 })).toEqual({
+      d: { x: 30, y: 0 },
+      axis: 'x',
+    });
+    expect(lockAxis({ x: 3, y: -10 })).toEqual({
+      d: { x: 0, y: -10 },
+      axis: 'y',
+    });
+  });
+});
+
+describe('Alt+drag duplikat dengan rencana drop (anak auto layout/frame/grup)', () => {
+  it('di auto layout sendiri: salinan disisip di indeks titik lepas, asli tetap (indeks menghitung asli)', () => {
+    const [b1] = makeBoards();
+    const row = b1.children[0]!;
+    const a = row.children[0]!;
+    // Lepas di kanan Bc (paling akhir): [A, Bc, salinan].
+    const p = { x: 380, y: 50 };
+    const db = { x: 300, y: 20, w: a.box.w, h: a.box.h };
+    const plan = reparentPlan(hitPath([b1], p), a, db, p);
+    expect(plan.kind).toBe('flow');
+    expect(duplicateOps(a, db, plan, p)).toEqual([
+      { op: 'duplicate', id: 'A', ref: 'dup0' },
+      { op: 'move', id: '@dup0', parentId: 'Row1', index: 2 },
+    ]);
+    // Lepas di kiri A: salinan di depan.
+    const p0 = { x: 12, y: 50 };
+    expect(duplicateOps(a, db, reparentPlan(hitPath([b1], p0), a, db, p0), p0)[1]).toEqual({ op: 'move', id: '@dup0', parentId: 'Row1', index: 0 });
+  });
+
+  it('ke frame none lain → salinan absolut di ruang frame; ke kanvas kosong → salinan jadi node bebas; tanpa tujuan → di sebelah asli', () => {
+    const [b1, b2] = makeBoards();
+    const a = b1.children[0]!.children[0]!;
+    const p = { x: 560, y: 60 };
+    const db = { x: 530, y: 30, w: 20, h: 20 };
+    const plan = reparentPlan(hitPath([b1, b2], p), a, db, p);
+    expect(plan).toMatchObject({ kind: 'absolute', container: { id: 'Nf' } });
+    expect(duplicateOps(a, db, plan, p)).toEqual([
+      { op: 'duplicate', id: 'A', ref: 'dup0' },
+      { op: 'move', id: '@dup0', parentId: 'Nf' },
+      {
+        op: 'update',
+        id: '@dup0',
+        patch: { position: 'absolute', x: 10, y: 10 },
+      },
+    ]);
+    const out = duplicateOps(a, { x: 450, y: 400, w: 10, h: 10 }, { kind: 'page' }, { x: 455, y: 405 });
+    expect(out.slice(1)).toEqual([
+      { op: 'move', id: '@dup0', parentId: null },
+      {
+        op: 'update',
+        id: '@dup0',
+        patch: { position: 'absolute', x: 450, y: 400, constraints: null },
+      },
+    ]);
+    expect(duplicateOps(a, db, { kind: 'none' }, p)).toEqual([{ op: 'duplicate', id: 'A', ref: 'dup0' }]);
+  });
+});
+describe('rotateDelta / normAngle (putar di sudut, Figma)', () => {
+  it('Δ dari sudut awal, dinormalisasi; Shift membulatkan total ke 15°', () => {
+    expect(normAngle(190)).toBe(-170);
+    expect(normAngle(-180)).toBe(180);
+    const c = { x: 0, y: 0 };
+    expect(rotateDelta(c, 0, { x: 0, y: 10 }, 0, false)).toBe(90);
+    expect(rotateDelta(c, 0, { x: 10, y: 2 }, 0, false)).toBeCloseTo(11.31, 2);
+    expect(rotateDelta(c, 0, { x: 10, y: 2 }, 0, true)).toBe(15);
+    // Rotasi tersimpan 10°: total dibulatkan (10 + 11.31 → 15), jadi Δ = 5.
+    expect(rotateDelta(c, 0, { x: 10, y: 2 }, 10, true)).toBe(5);
   });
 });

@@ -102,7 +102,7 @@ export function registerFixCheckRoutes(app: FastifyInstance, opts: FixCheckRoute
         throw notFound(`board ${body.boardId} tidak ada di dokumen ${slug}`, 'pakai ID board dari list_boards, atau panggil fix_check tanpa boardId untuk semua board');
       }
       boardIds = [body.boardId];
-    } else boardIds = baseResolved.pages.flatMap((p) => p.children.map((b) => b.id));
+    } else boardIds = baseResolved.pages.flatMap((p) => p.children.filter((b) => b.type === 'board').map((b) => b.id));
     for (const id of boardIds) for (const r of iconRefs(findBoard(baseResolved, id)!)) icons.canonical(r.lib, r.icon);
     const before = await runCheck(render, baseResolved, boardIds, hugs.known(baseResolved), { cap: false });
     hugs.record(baseResolved, before.measures);

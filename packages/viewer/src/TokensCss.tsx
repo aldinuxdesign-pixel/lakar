@@ -319,7 +319,7 @@ export function ImportCssDialog({
                 <Icon name="alert" size={14} />
                 <div>
                   <strong>This doesn't look like CSS</strong>
-                  <span>Paste rules like :root {'{'} --brand: #f97316; {'}'} — JSON tokens go through Theme actions → Import DTCG tokens.</span>
+                  <span>Paste rules like :root {'{'} --brand: #f97316; {'}'} — JSON variables go through Theme actions → Import variables (.json).</span>
                 </div>
               </div>
             )}
@@ -497,11 +497,11 @@ export function ImportDtcgDialog({
   };
 
   return (
-    <Modal label="Import DTCG tokens" onClose={onClose} className="css-import-dialog dtcg-import-dialog">
+    <Modal label="Import variables" onClose={onClose} className="css-import-dialog dtcg-import-dialog">
       <header className="code-header">
         <Icon name="fileDown" size={16} />
         <div className="code-titles">
-          <h2>Import DTCG tokens</h2>
+          <h2>Import variables (JSON)</h2>
           <span>Bring design tokens from a W3C DTCG JSON file. Nothing changes until you import.</span>
         </div>
         <span className="code-spacer" />

@@ -27,8 +27,11 @@ const GROUPS: { title: string; rows: readonly [string, string][] }[] = [
   {
     title: 'Selection',
     rows: [
+      [`${M}/`, 'Quick actions'],
       [`${M}A`, 'Select all'],
       [`${M}${S}A`, 'Select inverse'],
+      [`${M}${A}A`, 'Select matching layers'],
+      [`N / ${S}N`, 'Next / previous frame'],
       ['Esc', 'Deselect'],
       ['Enter', 'Enter group / edit text'],
       [`${S}Enter or \\`, 'Select parent'],
@@ -62,10 +65,15 @@ const GROUPS: { title: string; rows: readonly [string, string][] }[] = [
       [`] / [`, 'To front / to back'],
       [`${A}A H D W V S`, 'Align'],
       [`${A}${S}H V`, 'Distribute'],
+      [IS_MAC ? '⌃⌥T' : 'Ctrl+Alt+T', 'Tidy up'],
+      [`${S}S`, 'Put boards in a new section'],
       ['Arrows / ⇧Arrows', 'Nudge 1 / 10'],
       [`${A}Arrows`, 'Resize 1 (⇧ 10)'],
       [`${M}${A}↑↓`, 'Rotate 1° (⇧ 15°)'],
       [`${S}X`, 'Swap fill and stroke'],
+      [`${S}H / ${S}V`, 'Flip horizontal / vertical'],
+      [`${M}${S}H`, 'Show / hide'],
+      [`${M}${S}L`, 'Lock / unlock'],
     ],
   },
   {

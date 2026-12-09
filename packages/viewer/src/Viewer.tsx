@@ -64,6 +64,8 @@ import {
   rotateOps,
   selectAllIds,
   selectInverseIds,
+  selectSimilarIds,
+  nextSectionName,
   selectionAfter,
   shortcutAction,
   siblingIdOf,
@@ -75,14 +77,15 @@ import {
   type EditPlan,
   type StyledNode,
 } from './editActions';
-import { EditMenu } from './EditMenu';
+import { ACTION_META, EditMenu } from './EditMenu';
+import { QuickActions, type QuickItem } from './QuickActions';
 import { presentHash } from './files';
 import { EMPTY_STACKS, recordCommit, settleStep, takeStep, type UndoStacks } from './undoHistory';
 import { attachSelectionReporter } from './selectionSync';
 import { lastAgentLabel, pruneSelection, shareBadgeText, undoSkippedFor } from './liveChanges';
 import { UndoSkippedToast, type UndoSkipped } from './UndoSkippedToast';
 import { PasteToast, type PasteToastState } from './PasteToast';
-import { canUndoPaste, clipboardPaste, isLakarPropsJson, keyframesForNodes, lakarEnvelope, lakarHasBoards, lakarPropsEnvelope, pasteTarget, silentPaste, viewportTarget } from './paste';
+import { canUndoPaste, clipboardPaste, envelopeIds, isLakarPropsJson, rasterImages, keyframesForNodes, lakarEnvelope, lakarHasBoards, lakarPropsEnvelope, pasteTarget, silentPaste, viewportTarget } from './paste';
 import { ImportUrlDialog } from './ImportUrlDialog';
 import { importToastTitle } from './importUrl';
 import { activityHub, editChange, goneReason, harnessLabel, revChange, sessionsForSlug, slugAppeared, whoOf, type StreamEvent } from './activity';
@@ -90,13 +93,16 @@ import { ActivityPanel } from './ActivityPanel';
 import { BottomSheet, MOBILE_QUERY } from './BottomSheet';
 import { SidebarToggle, useSidebars } from './SidebarToggle';
 import { sidebarShortcut } from './sidebars';
+import { draggableLayer, dropZone, layerDropOps, type LayerDropZone } from './layerDrag';
 import { AddLayerButton, IconPicker, Toast, type ToastState } from './AddLayer';
 import { api, ApiError, errorText, OfflineError, type FontFamily, type HistoryEntry, type ImportUrlBody, type InspectResult } from './api';
-import { Canvas, type CanvasPeer, type CanvasPreview, type Focus, type Highlight, type InsertPoint } from './Canvas';
+import { Canvas, type CanvasPeer, type CanvasTool, type CanvasPreview, type Focus, type Highlight, type InsertPoint } from './Canvas';
 import { peerViews, useRoomPeers, type RoomPresencePayload } from './rooms';
 import type { PathEditPanel } from './pathTools';
 import { measuredBoards, withHeight } from './boardHeight';
-import { failureText, imageFileProblem, insertBoardAt, insertBoardPlaced, insertIntoBoard, canvasInsertTarget, menuInsertTarget, type BoardPreset, type InsertExtra, type InsertKind, type InsertTarget } from './codegen';
+import { nextLayerName, layerNamer, renameEnvelope } from './layerNames';
+import { FramePresetsPanel } from './FramePresetsPanel';
+import { failureText, imageBox, imageFileProblem, insertFreeAt, insertImageInto, insertBoardAt, insertBoardPlaced, insertIntoBoard, canvasInsertTarget, menuInsertTarget, type BoardPreset, type InsertExtra, type InsertKind, type InsertTarget } from './codegen';
 import { resolvePageIndex } from './pages';
 import { PagesPanel } from './PagesPanel';
 import { PrototypePanel } from './PrototypePanel';
@@ -118,7 +124,9 @@ import { importedTokensLabel } from './cssImport';
 import { GridTrackOverlay } from './GridTracks';
 import { effectiveMode } from './themeModel';
 import { parentLayoutOf, type DesignTarget } from './designModel';
-import { measureLiveSize } from './liveGeometry';
+import { liveElement, measureLiveSize } from './liveGeometry';
+import { copyText } from './Connections';
+import { tidyCss } from './copyCss';
 import { agentPresence, fadePlans, followRect, layerMarks, pendingAgents, type LayerMarkInfo } from './presence';
 import { nextWorkingExpiry, workingMarks } from './agentWorking';
 import { sheetForTab, type SheetState } from './sheet';
@@ -180,6 +188,12 @@ const TABS: { id: Tab; label: string }[] = [
   { id: 'prototype', label: 'Prototype' },
   { id: 'history', label: 'History' },
 ];
+/**
+ * Tab panel kanan (paritas Figma): Design | Prototype. Activity dan History dibuka dari menu panah judul file
+ * (FileMenu `panels`) dan hanya tampil di strip selama aktif; klik Design/Prototype kembali.
+ */
+const MENU_PANELS: ReadonlySet<Tab> = new Set(['activity', 'history']);
+const panelTabs = (active: Tab) => [...TABS.filter((t) => !MENU_PANELS.has(t.id)), ...TABS.filter((t) => MENU_PANELS.has(t.id) && t.id === active)];
 
 
 /**
@@ -312,6 +326,9 @@ export function Viewer({ slug }: { slug: string }) {
   const [saved] = useState(() => getViewState(slug));
   /** Halaman aktif per ID (undefined = belum ditentukan: indeks tersimpan viewState dipakai). */
   const [pageId, setPageId] = useState<string | undefined>(undefined);
+  /** Halaman aktif untuk callback async (sisip node bebas dari paste/drop gambar). */
+  const pageIdRef = useRef<string | undefined>(undefined);
+  pageIdRef.current = pageId;
   /** Indeks halaman aktif pada dokumen terkini terakhir: tetangga saat halaman aktif dihapus. */
   const lastPageIndex = useRef(saved?.pageIndex ?? 0);
   /** Halaman baru dari "+" yang belum ada di dokumen termuat (jangan dianggap terhapus). */
@@ -329,7 +346,7 @@ export function Viewer({ slug }: { slug: string }) {
     });
   }, []);
   const [inspect, setInspect] = useState<Loaded<InspectResult> | undefined>(undefined);
-  const [tab, setTab] = useState<Tab>(saved?.panel ?? 'activity');
+  const [tab, setTab] = useState<Tab>(saved?.panel ?? 'design');
   const [attempt, setAttempt] = useState(0);
   const activity = useSyncExternalStore(activityHub.subscribeState, activityHub.getState);
   /** Dokumen diarsip/dihapus di jendela lain selagi terbuka. */
@@ -396,6 +413,18 @@ export function Viewer({ slug }: { slug: string }) {
   const fileInput = useRef<HTMLInputElement>(null);
   /** Node baru yang dipilih begitu dokumen termuat ulang (halaman ikut pindah). */
   const pendingSelect = useRef<string | undefined>(undefined);
+  /** Semua node hasil paste: begitu tampil, akar-akarnya terpilih bersama (Figma memilih seluruh hasil paste). */
+  const pendingSelectAll = useRef<string[] | undefined>(undefined);
+  /** Tool Frame aktif di kanvas: sidebar kanan menampilkan panel preset ukuran (paritas Figma). */
+  const [frameTool, setFrameTool] = useState(false);
+  const canvasTool = useRef<((tool: CanvasTool) => void) | undefined>(undefined);
+  /** Teks baru dari alat Text yang menunggu mount untuk langsung diedit inline. */
+  const [editText, setEditText] = useState<string | undefined>(undefined);
+  const clearEditText = useCallback(() => setEditText(undefined), []);
+  // Seleksi pindah ke layer lain sebelum teks baru ter-mount: permintaan edit dibatalkan.
+  useEffect(() => {
+    if (editText && !selection.includes(editText)) setEditText(undefined);
+  }, [selection, editText]);
   /** Execute dari viewer yang sedang berjalan (Delete berulang tidak dikirim dua kali). */
   const editing = useRef(0);
   /** Tata letak tablet/mobile: laci Layers/Pages terbuka, state bottom sheet (mobile). */
@@ -411,6 +440,8 @@ export function Viewer({ slug }: { slug: string }) {
     const onKey = (e: KeyboardEvent) => {
       const s = sidebarShortcut(e);
       if (!s || typingTarget(e) || document.querySelector('.modal-scrim, .menu-layer') || matchMedia(MOBILE_QUERY).matches) return;
+      // Ada seleksi: Ctrl/⌘+Alt+[ / ] milik urutan z (paling belakang/depan, paritas Figma), bukan sidebar.
+      if (s !== 'both' && selectionRef.current.length > 0) return;
       e.preventDefault();
       if (e.repeat) return;
       if (s === 'left' && matchMedia(DRAWER_QUERY).matches) setLayersOpen((v) => !v);
@@ -435,8 +466,11 @@ export function Viewer({ slug }: { slug: string }) {
   const [cursorsHidden, setCursorsHidden] = useState(false);
   const [outline, setOutline] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [quickOpen, setQuickOpen] = useState(false);
   /** ID layer yang sedang di-rename inline di pohon Layers (Ctrl/⌘+R). */
   const [renaming, setRenaming] = useState<string | undefined>(undefined);
+  /** Baris Layers di bawah pointer: layer itu disorot di canvas (paritas Figma). */
+  const [layerHover, setLayerHover] = useState<string | undefined>(undefined);
   /** Pencarian komponen di tab Assets (desain C2xbUQ "Search components"). */
   const [assetQuery, setAssetQuery] = useState('');
   /** Menu file dari chevron di header file. */
@@ -448,6 +482,19 @@ export function Viewer({ slug }: { slug: string }) {
   /** Tinggi terukur board `height:'hug'` (canvas live/PNG; spec-board-hug-height). */
   const [hugHeights, setHugHeights] = useState<ReadonlyMap<string, number>>(() => new Map());
   const onHugHeight = useCallback((id: string, h: number) => setHugHeights((m) => withHeight(m, id, h)), []);
+  /** Ukuran terukur node bebas (v20) di canvas: kotak item kanvasnya (lebar dan tinggi mengikuti isi). */
+  const [rootSizes, setRootSizes] = useState<ReadonlyMap<string, { w: number; h: number }>>(() => new Map());
+  const onRootSize = useCallback(
+    (id: string, w: number, h: number) =>
+      setRootSizes((m) => {
+        const cur = m.get(id);
+        const rw = Math.round(w * 100) / 100;
+        const rh = Math.round(h * 100) / 100;
+        if ((cur && cur.w === rw && cur.h === rh) || !Number.isFinite(rw) || !Number.isFinite(rh)) return m;
+        return new Map(m).set(id, { w: rw, h: rh });
+      }),
+    [],
+  );
   /** Waktu kontak terakhir dengan lakard (muat dokumen / event): pill "Last synced …" saat offline. */
   const lastSync = useRef(Date.now());
   // Laci hanya ada di ≤1100px (sama dengan app.css): Escape menutupnya lebih dulu (fase capture) dan tidak diteruskan
@@ -912,6 +959,14 @@ export function Viewer({ slug }: { slug: string }) {
     if (id && index.has(id)) {
       pendingSelect.current = undefined;
       select(id);
+      const all = pendingSelectAll.current;
+      pendingSelectAll.current = undefined;
+      if (all && all.length > 1) {
+        const set = new Set(all.filter((x) => index.has(x)));
+        // Akar = node hasil paste yang induknya bukan hasil paste; primer (id) di akhir.
+        const roots = [...set].filter((x) => { const p = index.get(x)?.parentId; return !p || !set.has(p); });
+        if (roots.length > 1 && roots.includes(id)) setSelection([...roots.filter((x) => x !== id), id]);
+      }
     }
   }, [index, select]);
 
@@ -994,6 +1049,17 @@ export function Viewer({ slug }: { slug: string }) {
         const id = r?.created[0]?.id;
         if (id) pendingSelect.current = id;
         return id;
+      }),
+    [applyEdit],
+  );
+  /** Commit Alt+drag duplikat: salinan (`refs` dup0, dup1, …) jadi seleksi seperti Figma. */
+  const commitDuplicate = useCallback(
+    (ops: DocOp[], description: string): Promise<number | undefined> =>
+      applyEdit(ops, description).then((r) => {
+        if (!r) return undefined;
+        const ids = ops.flatMap((o) => (o.op === 'duplicate' && o.ref && r.refs[o.ref] ? [r.refs[o.ref]!] : []));
+        if (ids.length) setSelection(ids);
+        return r.rev;
       }),
     [applyEdit],
   );
@@ -1087,17 +1153,26 @@ export function Viewer({ slug }: { slug: string }) {
   const selectIds = useCallback((ids: string[]) => setSelection(ids), []);
   const toggleSelect = useCallback((id: string) => setSelection((prev) => toggleSelection(prev, id)), []);
 
+  /** Nama bawaan unik bergaya Figma ("Rectangle 2"); teks dinamai dari isinya, gambar/ikon dari sumbernya. */
+  const defaultName = (kind: InsertKind): string | undefined => {
+    const base = kind === 'rect' ? 'Rectangle' : kind === 'ellipse' ? 'Ellipse' : kind === 'frame' ? 'Frame' : undefined;
+    return base ? nextLayerName(docRef.current, base) : undefined;
+  };
   const insert = useCallback(
     (t: InsertTarget, extra: InsertExtra = {}) => {
       const { code, description } = t.board
-        ? insertIntoBoard(t.kind, t.board, t.x, t.y, extra)
+        ? insertIntoBoard(t.kind, t.board, t.x, t.y, extra, t.size, defaultName(t.kind))
         : t.placed
-          ? insertBoardPlaced(t.placed.pageId, t.placed.pageBoards)
-          : insertBoardAt(t.x, t.y, t.pageId);
+          ? insertBoardPlaced(t.placed.pageId, t.placed.pageBoards, undefined, defaultName('frame'))
+          : t.kind === 'frame'
+            ? insertBoardAt(t.x, t.y, t.pageId, undefined, t.size, defaultName('frame'))
+            : insertFreeAt(t.kind, t.x, t.y, t.pageId, extra, t.size, defaultName(t.kind));
       void runEdit(code, description, (id) => {
         if (!id) return;
         pendingSelect.current = id;
         setSelectedId(id);
+        // Alat Text (paritas Figma): teks baru langsung masuk mode ketik, isi bawaan terseleksi untuk ditimpa.
+        if (t.kind === 'text') setEditText(id);
       });
     },
     [runEdit],
@@ -1110,6 +1185,70 @@ export function Viewer({ slug }: { slug: string }) {
   const closePasteToast = useCallback(() => setPasteToast(undefined), []);
   /** Entri undo milik paste yang toast-nya tampil ("Undo paste" hanya bila entri ini masih teratas). */
   const pasteEntry = useRef<unknown>(undefined);
+  /**
+   * Gambar raster dari paste/drop (paritas Figma): diunggah sebagai aset lalu disisip sebagai layer gambar. `at` =
+   * titik drop (koordinat halaman) → kontainer terdalam di titik itu, gambar berpusat di sana; tanpa `at` (paste) →
+   * kontainer seleksi, atau kontainer di pusat viewport, gambar di tengahnya. Beberapa file: bertumpuk bergeser 20px.
+   */
+  const placeImages = useCallback(
+    (files: readonly File[], at?: { x: number; y: number }) => {
+      const d = docRef.current;
+      if (!editableRef.current || !d || files.length === 0) return;
+      const problem = files.map(imageFileProblem).find(Boolean);
+      if (problem) {
+        setToast(problem);
+        return;
+      }
+      const scene = sceneRef.current?.() ?? [];
+      const view = viewRef.current?.();
+      const center = view?.cam.z && view.w > 0 && view.h > 0 ? { x: (view.w / 2 - view.cam.x) / view.cam.z, y: (view.h / 2 - view.cam.y) / view.cam.z } : { x: 0, y: 0 };
+      const sel = selectionRef.current;
+      let target: { parentId: string; x?: number; y?: number } | { error: string } | undefined = at ? viewportTarget(scene, at) : pasteTarget(d, sel);
+      if (target && 'error' in target && !at && sel.length === 0) target = viewportTarget(scene, center);
+      // Titik tanpa kontainer (drop di kanvas kosong, atau paste tanpa seleksi di luar board): gambar jadi node bebas
+      // di titik itu (v20, paritas Figma) — bukan ke board terdekat.
+      const freePoint = at ?? (sel.length === 0 ? center : undefined);
+      const free = freePoint !== undefined && (!target || 'error' in target || target.x === undefined);
+      if (!free && (!target || 'error' in target)) {
+        setToast(target && 'error' in target ? target.error : 'Select a board or frame to paste the image into.');
+        return;
+      }
+      const into = !free && target && !('error' in target) ? target : undefined;
+      const geo = into ? indexGeo(scene).get(into.parentId) : undefined;
+      const parent = into ? { id: into.parentId, name: geo?.name ?? findNode(d, into.parentId)?.name ?? 'board', w: geo?.box.w ?? 0, h: geo?.box.h ?? 0, flow: geo?.layout === 'row' || geo?.layout === 'column' || geo?.layout === 'grid' } : undefined;
+      const point = into && into.x !== undefined && into.y !== undefined ? { x: into.x, y: into.y } : undefined;
+      const activePage = pageIdRef.current ?? d.pages[0]?.id;
+      setToastState({ message: files.length > 1 ? `Uploading ${files.length} images…` : 'Uploading image…', kind: 'busy' });
+      void Promise.all(files.map((f) => api.uploadAsset(f))).then(
+        (assets) => {
+          if (!editableRef.current) {
+            setToast("Image uploaded but not inserted: the canvas can't be edited right now.");
+            return;
+          }
+          setToastState(undefined);
+          const fileName = (i: number) => {
+            const base = files[i]!.name.replace(/\.[a-z0-9]+$/i, '').trim();
+            return base && !/^image$/i.test(base) ? base.slice(0, 80) : undefined;
+          };
+          const parts = assets.map((a, i) => {
+            if (!parent) {
+              const box = imageBox(a.width, a.height);
+              return insertFreeAt('image', freePoint!.x - box.width / 2 + i * 20, freePoint!.y - box.height / 2 + i * 20, activePage, { image: a }, undefined, fileName(i));
+            }
+            return insertImageInto(parent, a, point ? { x: point.x + i * 20, y: point.y + i * 20 } : i ? { x: parent.w / 2 + i * 20, y: parent.h / 2 + i * 20 } : undefined, files[i]!.name);
+          });
+          const description = parts.length > 1 ? `Paste ${parts.length} images ${parent ? `into ${parent.name}` : 'on canvas'}` : parts[0]!.description;
+          void runEdit(parts.map((p) => p.code).join('\n'), description, (id) => {
+            if (!id) return;
+            pendingSelect.current = id;
+            setSelectedId(id);
+          });
+        },
+        (e) => setToast(e instanceof ApiError ? failureText(e.message, e.hint) : errorText(e)),
+      );
+    },
+    [runEdit, setToast],
+  );
   const pasteContent = useCallback(
     (content: string, kind: 'svg' | 'html' | 'figma' | 'pen' | 'lakar', name?: string, at?: { parentId: string; x?: number; y?: number; center?: boolean }, after?: () => void) => {
       const d = docRef.current;
@@ -1119,7 +1258,7 @@ export function Viewer({ slug }: { slug: string }) {
         setToast('Another edit is still saving. Paste again in a moment.');
         return;
       }
-      let target: { parentId: string; x?: number; y?: number; center?: boolean } | { error: string } = at ?? pasteTarget(d, selectionRef.current);
+      let target: { parentId: string; x?: number; y?: number; center?: boolean } | { error: string } = at ?? pasteTarget(d, selectionRef.current, kind === 'lakar' ? envelopeIds(content) : undefined);
       if ('error' in target && selectionRef.current.length === 0) {
         // Tanpa seleksi (Figma): kontainer terdalam di bawah pusat viewport, atau board terdekat.
         const view = viewRef.current?.();
@@ -1136,12 +1275,15 @@ export function Viewer({ slug }: { slug: string }) {
         return;
       }
       editing.current++;
+      // Salinan bernama bawaan dinomori ulang (Figma: paste "Frame 1" = "Frame 2"); nama manual tetap.
+      if (kind === 'lakar') content = renameEnvelope(content, layerNamer(d));
       api.paste(slug, { content, parentId: target.parentId, ...(kind !== 'svg' ? { kind } : {}), ...(name ? { name } : {}), ...(target.x !== undefined ? { x: target.x } : {}), ...(target.y !== undefined ? { y: target.y } : {}), ...(target.center ? { center: true } : {}) }).then(
         (r) => {
           editing.current--;
           setStacks(recordCommit(stacks.current, r.inverse, kind === 'html' ? 'Paste HTML' : kind === 'svg' ? 'Paste SVG' : 'Paste layers', Date.now()));
           pasteEntry.current = stacks.current.undo[stacks.current.undo.length - 1];
           pendingSelect.current = r.nodeId;
+          pendingSelectAll.current = r.created.map((c) => c.id);
           setSelectedId(r.nodeId);
           loadDoc(true);
           // Paste layer Lakar sendiri tanpa yang dibuang = senyap (spec-shortcut-latency): hasilnya sudah tampil dan
@@ -1206,6 +1348,13 @@ export function Viewer({ slug }: { slug: string }) {
         if (internalClip.current) {
           e.preventDefault();
           pasteContent(internalClip.current, 'lakar');
+          return;
+        }
+        // Gambar raster (screenshot, salin gambar dari browser/Finder): unggah lalu jadi layer gambar (paritas Figma).
+        const image = rasterImages([...dt.files])[0];
+        if (image) {
+          e.preventDefault();
+          placeImages([image]);
         }
         return;
       }
@@ -1224,7 +1373,7 @@ export function Viewer({ slug }: { slug: string }) {
     };
     window.addEventListener('paste', onPaste);
     return () => window.removeEventListener('paste', onPaste);
-  }, [editable, pasteContent, setToast]);
+  }, [editable, pasteContent, placeImages, setToast]);
 
   /** Tujuan sudah diketahui: Image → pemilih file, Icon → pemilih ikon, lainnya langsung disisipkan. */
   const beginInsert = useCallback(
@@ -1298,6 +1447,19 @@ export function Viewer({ slug }: { slug: string }) {
   const movePage = useCallback((id: string, to: number) => void pageWrite(api.movePage(slug, id, to)), [slug, pageWrite]);
   const deletePage = useCallback((id: string) => pageWrite(api.deletePage(slug, id)), [slug, pageWrite]);
   /** Rename inline layer (Ctrl/⌘+R di pohon Layers): satu op `update` nama; nama sama/kosong → tanpa tulis. */
+  /** Tombol mata/gembok baris Layers: toggle hidden/locked satu node tersimpan (false = kunci dihapus). */
+  const toggleLayerState = useCallback(
+    (id: string, kind: 'hide' | 'lock') => {
+      const d = docRef.current;
+      const n = d ? (findNode(d, id) as { name?: string; hidden?: boolean; locked?: boolean } | undefined) : undefined;
+      if (!n || !editableRef.current || editing.current > 0) return;
+      const key = kind === 'hide' ? 'hidden' : 'locked';
+      const on = n[key] === true;
+      const verb = kind === 'hide' ? (on ? 'Show' : 'Hide') : on ? 'Unlock' : 'Lock';
+      void applyEdit([{ op: 'update', id, patch: { [key]: on ? null : true } }], `${verb} ${n.name ?? 'layer'}`);
+    },
+    [applyEdit],
+  );
   const renameLayer = useCallback(
     (id: string, name: string) => {
       const d = docRef.current;
@@ -1305,6 +1467,18 @@ export function Viewer({ slug }: { slug: string }) {
       const next = name.trim();
       if (!next || next === before || !editableRef.current || editing.current > 0) return;
       void applyEdit([{ op: 'update', id, patch: { name: next } }], `Rename to ${next}`);
+    },
+    [applyEdit],
+  );
+  /** Drag baris Layers dilepas (paritas Figma): op dari geometri canvas, satu commit + satu langkah undo. */
+  const dropLayer = useCallback(
+    (dragId: string, targetId: string, zone: LayerDropZone) => {
+      const scene = sceneRef.current?.();
+      if (!scene || !editableRef.current || editing.current > 0) return;
+      const ops = layerDropOps(scene, dragId, targetId, zone);
+      if (!ops?.length) return;
+      const name = findNode(docRef.current!, dragId)?.name ?? 'layer';
+      void applyEdit(ops, `Move ${name}`);
     },
     [applyEdit],
   );
@@ -1399,6 +1573,43 @@ export function Viewer({ slug }: { slug: string }) {
         } catch (e) {
           // Detail mengikuti pola "Couldn't …: <detail>" toast undo; Try again mengulang langkah yang sama.
           setToastState({ message: `Couldn't copy as PNG: ${errorText(e)}`, kind: 'error', action: { label: 'Try again', run: () => void run() } });
+        }
+      };
+      void run();
+    },
+    [slug],
+  );
+  /**
+   * Copy as SVG / CSS (paritas Figma "Copy as"): SVG dari route export-download (satu baris svg, node di board-nya);
+   * CSS = deklarasi inline elemen live node (render menulis semua gaya node sebagai style inline).
+   */
+  const copyAs = useCallback(
+    (kind: 'svg' | 'css', ids: string[]) => {
+      const scene = sceneRef.current?.() ?? [];
+      const gi = indexGeo(scene);
+      const members = topMost(gi, ids);
+      if (members.length !== 1) return;
+      const node = members[0]!;
+      let root = node;
+      while (root.parentId) {
+        const parent = gi.get(root.parentId);
+        if (!parent) break;
+        root = parent;
+      }
+      const run = async () => {
+        try {
+          if (kind === 'svg') {
+            const { blob } = await api.exportDownload(slug, { boardId: root.id, ...(node.id === root.id ? {} : { nodeId: node.id }), exports: [{ scale: 1, format: 'svg', suffix: '' }] });
+            await copyText(await blob.text());
+          } else {
+            const host = document.querySelector<HTMLElement>(`[data-live-board="${CSS.escape(root.id)}"]`);
+            const el = host && liveElement(host, node.id);
+            if (!el) throw new Error('Layer is not on screen');
+            await copyText(tidyCss(node.name, el.style.cssText));
+          }
+          setToastState({ message: `Copied as ${kind.toUpperCase()}`, kind: 'info' });
+        } catch (e) {
+          setToastState({ message: `Couldn't copy as ${kind.toUpperCase()}: ${errorText(e)}`, kind: 'error', action: { label: 'Try again', run: () => void run() } });
         }
       };
       void run();
@@ -1568,6 +1779,17 @@ export function Viewer({ slug }: { slug: string }) {
     }
     return undefined;
   }, []);
+  /** Paste dari menu klik kanan: clipboard OS dibaca lalu ditempel seperti Ctrl/⌘+V. */
+  const pasteFromMenu = useCallback(async () => {
+    const pick = await readClipboardPick();
+    if (!pick) {
+      setToast('Nothing to paste.');
+      return;
+    }
+    const content = 'text' in pick ? pick.text : 'html' in pick ? pick.html : 'figma' in pick ? pick.figma : 'pen' in pick ? pick.pen : pick.lakar;
+    const kind = 'lakar' in pick ? 'lakar' : 'pen' in pick ? 'pen' : 'figma' in pick ? 'figma' : 'html' in pick ? 'html' : 'svg';
+    pasteContent(content, kind);
+  }, [readClipboardPick, pasteContent, setToast]);
   /**
    * Ctrl/⌘+Shift+V (paste over) dan Ctrl/⌘+Shift+R (paste to replace), paritas Figma:
    * - over: isi clipboard ditempel di parent seleksi primer, dipusatkan pada bbox seleksi
@@ -1633,7 +1855,7 @@ export function Viewer({ slug }: { slug: string }) {
         copyPng(ids ?? selectionRef.current);
         return;
       }
-      const plan = planAction(kind, sceneRef.current?.() ?? [], ids ?? selectionRef.current);
+      const plan = planAction(kind, sceneRef.current?.() ?? [], ids ?? selectionRef.current, pageIdRef.current, layerNamer(docRef.current));
       if (!plan) return;
       if ('error' in plan) {
         setToast(plan.error);
@@ -1715,6 +1937,26 @@ export function Viewer({ slug }: { slug: string }) {
       if ('selectInverse' in s) {
         e.preventDefault();
         setSelection(selectInverseIds(sceneRef.current?.() ?? [], selectionRef.current));
+        return;
+      }
+      if ('newSection' in s) {
+        e.preventDefault();
+        const d = docRef.current;
+        const pageBoards = (d?.pages.find((pg) => pg.id === pageIdRef.current) ?? d?.pages[0])?.children.filter((c) => c.type === 'board') ?? [];
+        const picked = pageBoards.filter((b) => selectionRef.current.includes(b.id));
+        if (!picked.length) {
+          setToast('Select boards to put them in a section.');
+          return;
+        }
+        const name = nextSectionName(pageBoards.map((b) => (b as { section?: string }).section));
+        void runPlan({ ops: picked.map((b) => ({ op: 'update' as const, id: b.id, patch: { section: name } })), label: `Move to section "${name}"` }, false);
+        return;
+      }
+      if ('selectSimilar' in s) {
+        e.preventDefault();
+        const d = docRef.current;
+        if (!d || !selectionRef.current.length) return;
+        setSelection(selectSimilarIds(sceneRef.current?.() ?? [], selectionRef.current, (id) => similarSig(findNode(d, id))));
         return;
       }
       // Navigasi seleksi (Figma): Enter masuk kontainer, Shift+Enter/`\' parent, Tab/Shift+Tab sibling.
@@ -1845,6 +2087,7 @@ export function Viewer({ slug }: { slug: string }) {
       else if (v.view === 'cursors') setCursorsHidden((h) => !h);
       else if (v.view === 'outline') setOutline((o) => !o);
       else if (v.view === 'shortcuts') setShortcutsOpen((o) => !o);
+      else if (v.view === 'quick-actions') setQuickOpen((o) => !o);
       else if (v.view === 'present') location.hash = presentHash(slug);
       else if (v.view === 'focus-cycle') cycleFocusRegion();
     };
@@ -2012,7 +2255,19 @@ export function Viewer({ slug }: { slug: string }) {
     : undefined;
   const page = d.pages[pageIndex] ?? d.pages[0];
   // Board hug: tinggi = ukuran terukur canvas (bingkai, seleksi, ekspor), bukan `'hug'`.
-  const boards = measuredBoards((page?.children ?? []) as unknown as (TreeNode & { x: number; y: number; width: number; height: number | 'hug'; breakpoint?: { baseId: string } })[], hugHeights);
+  // Anak halaman: board, dan node bebas (v20) dengan kotak terukur (`rootSizes`; sebelum terukur: ukuran tersimpan).
+  const pageKids = (page?.children ?? []) as unknown as (TreeNode & { x: number; y: number; width: unknown; height: unknown; breakpoint?: { baseId: string } })[];
+  const boards = measuredBoards(
+    pageKids.map((c) => {
+      if (c.type === 'board') return c as typeof c & { width: number; height: number | 'hug' };
+      const size = rootSizes.get(c.id);
+      const num = (v: unknown) => (typeof v === 'number' ? v : undefined);
+      return { id: c.id, name: c.name, type: c.type, x: c.x, y: c.y, width: size?.w ?? num(c.width) ?? 1, height: size?.h ?? num(c.height) ?? 1, free: c.type };
+    }),
+    hugHeights,
+  );
+  /** Board saja (tanpa node bebas): tujuan sisip menu, instance, section. */
+  const realBoards = boards.filter((b) => !(b as { free?: string }).free);
   const selectedInfo = selectedId ? index.get(selectedId) : undefined;
   const highlight: Highlight | undefined =
     selectedInfo && inspect?.state === 'ok' && inspect.value.node.id === selectedId && inspect.value.node.bounds
@@ -2069,6 +2324,41 @@ export function Viewer({ slug }: { slug: string }) {
   /** Pohon Layers dari dokumen ter-resolve (isi instance bisa dibuka); resolve gagal → board tersimpan. */
   const treeBoards = ((resolvedShown?.pages.find((p) => p.id === page?.id)?.children ?? page?.children ?? []) as unknown as TreeNode[]);
   /** Pilih halaman dari Pages: seleksi di halaman lain dilepas (Inspect tidak menampilkan node yang tidak terlihat). */
+  /** Copy as SVG: route ekspor SVG daemon hanya menerima path, frame, dan board tersimpan. */
+  const svgCopyable = (id: string) => !id.includes('/') && ['path', 'frame', 'board'].includes(index.get(id)?.type ?? '');
+  /** Item Quick actions (⌘/): aksi edit (status dari seleksi saat ini), clipboard, seleksi, tampilan, halaman, layer. */
+  const quickItems = (): QuickItem[] => {
+    const scene = sceneRef.current?.() ?? [];
+    const enabled = editable && !preview ? actionState(scene, selection) : NO_ACTIONS;
+    const out: QuickItem[] = EDIT_ACTIONS.map((a) => ({ id: `a:${a}`, label: ACTION_META[a].label, group: 'Actions', hint: ACTION_META[a].shortcut ?? ACTION_META[a].hint, disabled: !enabled[a], run: () => runAction(a) }));
+    const MOD = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl+';
+    out.push(
+      { id: 'c:copy', label: 'Copy', group: 'Clipboard', hint: `${MOD}C`, disabled: !selection.length, run: () => copySelection(false) },
+      { id: 'c:svg', label: 'Copy as SVG', group: 'Clipboard', disabled: selection.length !== 1 || !svgCopyable(selection[0]!), run: () => copyAs('svg', selection) },
+      { id: 'c:css', label: 'Copy as CSS', group: 'Clipboard', disabled: selection.length !== 1, run: () => copyAs('css', selection) },
+      { id: 'c:paste', label: 'Paste', group: 'Clipboard', hint: `${MOD}V`, disabled: !editable || !!preview, run: () => void pasteFromMenu() },
+      { id: 's:all', label: 'Select all', group: 'Selection', hint: `${MOD}A`, run: () => setSelection(selectAllIds(sceneRef.current?.() ?? [], selectionRef.current)) },
+      { id: 's:inverse', label: 'Select inverse', group: 'Selection', disabled: !selection.length, run: () => setSelection(selectInverseIds(sceneRef.current?.() ?? [], selectionRef.current)) },
+      {
+        id: 's:similar',
+        label: 'Select matching layers',
+        group: 'Selection',
+        disabled: !selection.length,
+        run: () => {
+          const dd = docRef.current;
+          if (dd) setSelection(selectSimilarIds(sceneRef.current?.() ?? [], selectionRef.current, (id) => similarSig(findNode(dd, id))));
+        },
+      },
+      { id: 'v:shortcuts', label: 'Keyboard shortcuts', group: 'View', run: () => setShortcutsOpen(true) },
+      { id: 'v:outline', label: 'Toggle outline mode', group: 'View', run: () => setOutline((o) => !o) },
+      { id: 'v:comments', label: 'Show/hide comments', group: 'View', run: () => setCommentsHidden((h) => !h) },
+      { id: 'v:proto', label: 'Switch Design / Prototype', group: 'View', run: () => setTab((t) => (t === 'prototype' ? 'design' : 'prototype')) },
+      { id: 'v:present', label: 'Present', group: 'View', run: () => (location.hash = presentHash(slug)) },
+    );
+    for (const pg of d.pages) out.push({ id: `p:${pg.id}`, label: `Go to ${pg.name}`, group: 'Pages', run: () => choosePage(pg.id) });
+    for (const info of index.values()) if (!info.id.includes('/')) out.push({ id: `l:${info.id}`, label: info.name, group: 'Layers', hint: info.type, run: () => select(info.id) });
+    return out;
+  };
   const choosePage = (id: string) => {
     setPageId(id);
     const i = d.pages.findIndex((p) => p.id === id);
@@ -2086,11 +2376,15 @@ export function Viewer({ slug }: { slug: string }) {
   const shareBadge = selection.length > 0 && !preview && !offline && hasLive ? shareBadgeText(selectedId ? index.get(selectedId)?.name : undefined, selection.length) : undefined;
   /** Rev terakhir tiap board berubah (≤ rev dokumen): PNG board lain dipakai ulang dari cache. */
   const onCanvasInsert = (kind: InsertKind, at: InsertPoint) => {
-    beginInsert(canvasInsertTarget(kind, at, boards, page));
+    // Alat Text: warna teks mengikuti latar di titik sisip (latar gelap → putih).
+    if (kind === 'text' && at.ink) insert(canvasInsertTarget(kind, at, boards, page), { textColor: at.ink });
+    else beginInsert(canvasInsertTarget(kind, at, boards, page));
   };
   /** Pilih preset perangkat saat tool Frame (spec-viewer-device-presets): board preset di kanan board terakhir halaman aktif. */
   const onFramePreset = (preset: BoardPreset) => {
     if (!page) return;
+    // Paritas Figma: memilih ukuran dari panel kanan membuat frame lalu kembali ke Select (frame baru terpilih).
+    canvasTool.current?.('select');
     const { code, description } = insertBoardPlaced(page.id, boards, preset);
     void runEdit(code, description, (id) => {
       if (!id) return;
@@ -2099,7 +2393,7 @@ export function Viewer({ slug }: { slug: string }) {
     });
   };
   /** Menu "+": board terpilih (atau board pertama halaman) di kiri atas + 40px; tanpa board → Frame jadi board baru di halaman aktif. */
-  const menuBoard = (selectedInfo && boards.find((b) => b.id === selectedInfo.boardId)) ?? boards[0];
+  const menuBoard = (selectedInfo && realBoards.find((b) => b.id === selectedInfo.boardId)) ?? realBoards[0];
   const onMenuInsert = (kind: InsertKind) => {
     const t = menuInsertTarget(kind, menuBoard, boards, page);
     if (t) beginInsert(t);
@@ -2345,7 +2639,7 @@ export function Viewer({ slug }: { slug: string }) {
                       disabled={!editable}
                       onClick={(e) => {
                         e.stopPropagation();
-                        if (latestComponents) insertInstance(m.id, instanceTarget(latestComponents, m.id, selectedId, boards[0]?.id));
+                        if (latestComponents) insertInstance(m.id, instanceTarget(latestComponents, m.id, selectedId, realBoards[0]?.id));
                       }}
                     >
                       <Icon name="plus" size={12} />
@@ -2411,9 +2705,9 @@ export function Viewer({ slug }: { slug: string }) {
                 </span>
               )}
             </span>
-            <AddLayerButton disabled={!editable} disabledReason={preview ? 'Not available while previewing a version' : 'lakard is offline'} hasBoard={boards.length > 0} onPick={onMenuInsert} onImportUrl={() => setImportUrlOpen(true)} />
+            <AddLayerButton disabled={!editable} disabledReason={preview ? 'Not available while previewing a version' : 'lakard is offline'} hasBoard={realBoards.length > 0} onPick={onMenuInsert} onImportUrl={() => setImportUrlOpen(true)} />
           </div>
-          {boards.length === 0 ? <div className="muted-note">No layers yet</div> : <LayerTree key={page?.id} nodes={treeBoards} kinds={components?.kinds} missing={missingMasters} selectedId={selectedId} selectedIds={selection} selectedPath={selectedInfo} index={index} onSelect={select} onToggle={toggleSelect} onMenu={openLayerMenu} marks={preview ? undefined : marks} renaming={renaming} onRename={renameLayer} onRenameEnd={() => setRenaming(undefined)} />}
+          {pageKids.length === 0 ? <div className="muted-note">No layers yet</div> : <LayerTree key={page?.id} nodes={treeBoards} kinds={components?.kinds} missing={missingMasters} selectedId={selectedId} selectedIds={selection} selectedPath={selectedInfo} index={index} onSelect={select} onToggle={toggleSelect} onMenu={openLayerMenu} marks={preview ? undefined : marks} renaming={renaming} onRename={renameLayer} onRenameEnd={() => setRenaming(undefined)} onStartRename={editable && !preview ? setRenaming : undefined} onHover={setLayerHover} onDropLayer={editable && !preview ? dropLayer : undefined} onLayerState={editable && !preview ? toggleLayerState : undefined} />}
         </div>
           </>
         )}
@@ -2426,6 +2720,9 @@ export function Viewer({ slug }: { slug: string }) {
       </button>
 
       <Canvas
+        editText={editText}
+        onEditTextStarted={clearEditText}
+        background={(page as { background?: string } | undefined)?.background}
         key={page?.id}
         camera={page ? getCamera(slug, page.id) : undefined}
         onCamera={(c) => page && saveCamera(slug, page.id, c)}
@@ -2435,6 +2732,7 @@ export function Viewer({ slug }: { slug: string }) {
         boardRevs={boardRevs}
         boards={boards}
         onHugHeight={onHugHeight}
+        onRootSize={onRootSize}
         presence={presence}
         working={working}
         peers={roomPeers.length > 0 && !cursorsHidden ? canvasPeers : undefined}
@@ -2450,6 +2748,8 @@ export function Viewer({ slug }: { slug: string }) {
         onSelectIds={selectIds}
         onCommit={commitGesture}
         onCommitCreate={commitCreate}
+        onCommitDuplicate={commitDuplicate}
+        layerHover={layerHover}
         onPathEdit={setPathEdit}
         shareBadge={shareBadge}
         leadingActions={<SidebarToggle side="right" collapsed={sidebars.collapsed.right} onToggle={() => toggleSidebar('right')} />}
@@ -2463,12 +2763,14 @@ export function Viewer({ slug }: { slug: string }) {
         onContextMenu={(x, y, ids) => setEditMenu({ x, y, ids })}
         components={latestComponents}
         pastedTag={pasteToast?.report.kind === 'html' && pasteToast.nodeId ? { id: pasteToast.nodeId, label: pasteToast.layer } : undefined}
+        onDropFiles={editable && !preview ? (files, at) => placeImages(rasterImages(files).length ? rasterImages(files) : files, at) : undefined}
         onDropComponent={(id, at) => latestComponents && insertInstance(id, dropTarget(latestComponents, id, sceneRef.current?.() ?? [], at))}
         onExportCode={openCodeExport}
         preview={canvasPreview}
         editable={editable}
         onInsert={onCanvasInsert}
-        onFramePreset={editable ? onFramePreset : undefined}
+        onToolChange={(t) => setFrameTool(t === 'frame')}
+        toolRef={canvasTool}
         onToast={showActionToast}
         stale={offline ? relativeTime(lastSync.current, now) : undefined}
         comments={commentsHidden ? undefined : canvasComments}
@@ -2495,9 +2797,10 @@ export function Viewer({ slug }: { slug: string }) {
         }
       />
 
-      <BottomSheet state={sheet} onState={setSheet} tabs={TABS} tab={tab} onTab={openTab}>
+      <BottomSheet state={sheet} onState={setSheet} tabs={panelTabs(tab)} tab={tab} onTab={openTab}>
         <div className="panel-body" tabIndex={-1}>
-          {tab === 'design' && (
+          {tab === 'design' && frameTool && editable && <FramePresetsPanel onPick={onFramePreset} onToast={showActionToast} />}
+          {tab === 'design' && !(frameTool && editable) && (
             <DesignPanel
               targets={designTargets}
               path={selectedInfo?.path ?? []}
@@ -2515,6 +2818,7 @@ export function Viewer({ slug }: { slug: string }) {
               align={designTargets.length > 0 ? { enabled: editable ? actionState(sceneRef.current?.() ?? [], selection) : NO_ACTIONS, run: (a) => runAction(a) } : undefined}
               slug={slug}
               doc={latestDoc}
+              page={page ? { id: page.id, background: (page as { background?: string }).background } : undefined}
               exportSel={exportSel}
               onImportCss={() => {
                 setCssImportCss('');
@@ -2592,18 +2896,28 @@ export function Viewer({ slug }: { slug: string }) {
           enabled={editable ? actionState(sceneRef.current?.() ?? [], editMenu.ids) : NO_ACTIONS}
           onAction={(a) => runAction(a, editMenu.ids)}
           onClose={() => setEditMenu(undefined)}
+          clipboard={
+            preview
+              ? undefined
+              : {
+                  copy: editMenu.ids.length ? () => copySelection(false) : null,
+                  paste: editable ? () => void pasteFromMenu() : null,
+                  copySvg: editMenu.ids.length === 1 && svgCopyable(editMenu.ids[0]!) ? () => copyAs('svg', editMenu.ids) : null,
+                  copyCss: editMenu.ids.length === 1 ? () => copyAs('css', editMenu.ids) : null,
+                }
+          }
           onExportCode={preview ? undefined : editMenu.ids.length === 1 ? () => editMenu.ids[0] !== undefined && openCodeExport(editMenu.ids[0]) : null}
           onSection={
-            preview || !editable || !editMenu.ids.some((id) => boards.some((b) => b.id === id))
+            preview || !editable || !editMenu.ids.some((id) => realBoards.some((b) => b.id === id))
               ? undefined
               : {
                   current: (() => {
-                    const sel = editMenu.ids.map((id) => boards.find((b) => b.id === id)).filter((b): b is (typeof boards)[number] => b !== undefined).map((b) => (b as { section?: string }).section);
+                    const sel = editMenu.ids.map((id) => realBoards.find((b) => b.id === id)).filter((b): b is (typeof boards)[number] => b !== undefined).map((b) => (b as { section?: string }).section);
                     return sel.length > 0 && sel.every((n) => n === sel[0]) ? (sel[0] ?? null) : null;
                   })(),
                   set: (name) =>
                     void commitOps(
-                      editMenu.ids.filter((id) => boards.some((b) => b.id === id)).map((id) => ({ op: 'update' as const, id, patch: { section: name } })),
+                      editMenu.ids.filter((id) => realBoards.some((b) => b.id === id)).map((id) => ({ op: 'update' as const, id, patch: { section: name } })),
                       name ? `Move to section "${name}"` : 'Remove from section',
                     ),
                 }
@@ -2619,10 +2933,12 @@ export function Viewer({ slug }: { slug: string }) {
           port={Number(location.port) || undefined}
           onClose={() => setFileMenu(undefined)}
           onError={setToast}
+          panels={{ active: tab === 'activity' || tab === 'history' ? tab : undefined, onOpen: openTab }}
         />
       )}
       {restoreAsk && <RestoreDialog entry={restoreAsk} busy={restoring} error={restoreError} onCancel={() => !restoring && setRestoreAsk(undefined)} onConfirm={() => restore(restoreAsk)} />}
       {shortcutsOpen && <ShortcutsModal onClose={() => setShortcutsOpen(false)} />}
+      {quickOpen && <QuickActions items={quickItems()} onClose={() => setQuickOpen(false)} />}
     </div>
   );
 }
@@ -2651,6 +2967,17 @@ function RestoreDialog({ entry, busy, error, onCancel, onConfirm }: { entry: His
   );
 }
 
+/** Tanda tangan "layer serupa" (⌥⌘A): tipe + fill utama + stroke + gaya teks / ikon / master instance. */
+function similarSig(n: unknown): string | undefined {
+  if (!n || typeof n !== 'object') return undefined;
+  const o = n as { type?: string; fills?: { type?: string; color?: unknown }[]; stroke?: { color?: unknown }; size?: unknown; weight?: unknown; font?: unknown; icon?: unknown; ref?: unknown; component?: unknown };
+  const f = o.fills?.[0];
+  const fill = f ? `${f.type ?? ''}:${JSON.stringify(f.color ?? '')}` : '';
+  const text = o.type === 'text' ? `${JSON.stringify(o.size ?? '')}/${JSON.stringify(o.weight ?? '')}/${JSON.stringify(o.font ?? '')}` : '';
+  const extra = `${o.type === 'icon' ? JSON.stringify(o.icon ?? '') : ''}${typeof o.ref === 'string' ? `ref:${o.ref}` : ''}`;
+  return `${o.type ?? ''}|${fill}|${JSON.stringify(o.stroke?.color ?? '')}|${text}|${extra}`;
+}
+
 function LayerTree({
   nodes,
   selectedId,
@@ -2666,7 +2993,19 @@ function LayerTree({
   renaming,
   onRename,
   onRenameEnd,
+  onStartRename,
+  onHover,
+  onDropLayer,
+  onLayerState,
 }: {
+  /** Tombol mata/gembok saat hover baris (Figma): toggle hidden/locked node tersimpan. */
+  onLayerState?: ((id: string, kind: 'hide' | 'lock') => void) | undefined;
+  /** Dobel-klik nama baris (Figma): mulai rename inline baris itu. */
+  onStartRename?: ((id: string) => void) | undefined;
+  /** Pointer masuk/keluar baris: layer itu disorot di canvas (undefined = tidak ada). */
+  onHover?: ((id: string | undefined) => void) | undefined;
+  /** Drag baris dilepas pada baris lain (Figma): urutan/parent baru; undefined = drag nonaktif. */
+  onDropLayer?: ((dragId: string, targetId: string, zone: LayerDropZone) => void) | undefined;
   /** Master/instance tersimpan (epic komponen story 4): ikon component/diamond ungu. */
   kinds?: ReadonlyMap<string, 'master' | 'instance'> | undefined;
   /** Id instance yang masternya hilang (spec-layer-type-icons): ikon diamond putus-putus --danger. */
@@ -2703,9 +3042,20 @@ function LayerTree({
     for (const t of top) if (t.kind === 'section' && t.boards.some((b) => b.id === selectedPath.boardId)) anc.push(sectionKey(t.name));
     if (anc.some((id) => !open.has(id))) setOpen((prev) => new Set([...prev, ...anc]));
   }, [selectedPath]);
+  // Gulir ke baris terpilih begitu barisnya ADA: node hasil paste/sisip baru muncul sesudah dokumen dimuat ulang, jadi
+  // permintaan reveal disimpan sampai barisnya dirender (bukan hanya saat id berubah).
+  const reveal = useRef<string | undefined>(undefined);
   useEffect(() => {
-    if (selectedId) document.querySelector(`[data-layer="${CSS.escape(selectedId)}"]`)?.scrollIntoView({ block: 'nearest' });
-  }, [selectedId, open]);
+    reveal.current = selectedId;
+  }, [selectedId]);
+  useEffect(() => {
+    const id = reveal.current;
+    if (!id) return;
+    const row = document.querySelector(`[data-layer="${CSS.escape(id)}"]`);
+    if (!row) return;
+    reveal.current = undefined;
+    row.scrollIntoView?.({ block: 'nearest' });
+  }, [selectedId, open, nodes]);
 
   const toggle = (id: string) =>
     setOpen((prev) => {
@@ -2714,6 +3064,30 @@ function LayerTree({
       else next.add(id);
       return next;
     });
+  /** Alt+klik panah (Figma): buka/tutup node beserta seluruh turunannya. */
+  const toggleDeep = (n: TreeNode) =>
+    setOpen((prev) => {
+      const next = new Set(prev);
+      const ids: string[] = [];
+      const collect = (x: TreeNode) => {
+        if (x.children?.length) ids.push(x.id);
+        for (const c of x.children ?? []) collect(c);
+      };
+      collect(n);
+      const opening = !prev.has(n.id);
+      for (const id of ids) {
+        if (opening) next.add(id);
+        else next.delete(id);
+      }
+      return next;
+    });
+  // Drag baris (Figma): baris yang di-drag dan zona lepas di baris tujuan (garis atas/bawah atau sorot kontainer).
+  const [dragging, setDragging] = useState<{ id: string; board: boolean } | undefined>(undefined);
+  const [dropAt, setDropAt] = useState<{ id: string; zone: LayerDropZone } | undefined>(undefined);
+  const endDrag = () => {
+    setDragging(undefined);
+    setDropAt(undefined);
+  };
 
   const rows: ReactNode[] = [];
   const walk = (n: TreeNode, depth: number) => {
@@ -2728,6 +3102,10 @@ function LayerTree({
     const tag = (n as { tag?: unknown }).tag;
     const iconName = layerIconName(n, kind, missing?.has(storedId) ? false : undefined);
     const iconClass = `type-icon${kind ? (iconName === 'instance-missing' ? ' missing' : ' component') : ''}`;
+    const container = n.type === 'board' || (n.type === 'frame' && kind !== 'instance' && !n.id.includes('/'));
+    const drop = dropAt?.id === n.id ? ` drop-${dropAt.zone}` : '';
+    const isHidden = (n as { hidden?: unknown }).hidden === true;
+    const isLocked = (n as { locked?: unknown }).locked === true;
     rows.push(
       <div
         key={n.id}
@@ -2736,8 +3114,38 @@ function LayerTree({
         aria-selected={selected}
         aria-expanded={kids.length ? isOpen : undefined}
         tabIndex={0}
-        className={`layer-row${selected ? ' selected' : ''}${n.type === 'board' ? ' top' : ''}${markClass}`}
+        className={`layer-row${selected ? ' selected' : ''}${n.type === 'board' ? ' top' : ''}${markClass}${drop}${dragging?.id === n.id ? ' dragging' : ''}${isHidden ? ' is-hidden' : ''}${isLocked ? ' is-locked' : ''}`}
         style={{ paddingLeft: 8 + depth * 16 }}
+        draggable={onDropLayer !== undefined && draggableLayer(n.id) && renaming !== n.id}
+        onDragStart={(e) => {
+          e.dataTransfer.effectAllowed = 'move';
+          e.dataTransfer.setData('application/x-lakar-layer', n.id);
+          setDragging({ id: n.id, board: n.type === 'board' });
+        }}
+        onDragOver={(e) => {
+          if (!dragging || dragging.id === n.id || !draggableLayer(n.id)) return;
+          // Board hanya diurutkan di antara board; node biasa yang dilepas di board selalu masuk ke dalamnya.
+          if (dragging.board && n.type !== 'board') return;
+          const r = e.currentTarget.getBoundingClientRect();
+          const ratio = r.height > 0 && Number.isFinite(e.clientY) ? (e.clientY - r.top) / r.height : 0.5;
+          const zone = dragging.board ? (ratio < 0.5 ? 'before' : 'after') : n.type === 'board' ? 'inside' : dropZone(ratio, container);
+          e.preventDefault();
+          e.dataTransfer.dropEffect = 'move';
+          if (dropAt?.id !== n.id || dropAt.zone !== zone) setDropAt({ id: n.id, zone });
+        }}
+        onDragLeave={(e) => {
+          if (dropAt?.id === n.id && !e.currentTarget.contains(e.relatedTarget as Node | null)) setDropAt(undefined);
+        }}
+        onDrop={(e) => {
+          e.preventDefault();
+          const at = dropAt;
+          const from = dragging;
+          endDrag();
+          if (from && at && at.id === n.id) onDropLayer?.(from.id, n.id, at.zone);
+        }}
+        onDragEnd={endDrag}
+        onMouseEnter={() => onHover?.(n.id)}
+        onMouseLeave={() => onHover?.(undefined)}
         onClick={(e) => (e.shiftKey && onToggle ? onToggle(n.id) : onSelect(n.id))}
         onContextMenu={(e) => {
           if (!onMenu) return;
@@ -2756,7 +3164,9 @@ function LayerTree({
           className="chevron"
           onClick={(e) => {
             e.stopPropagation();
-            if (kids.length) toggle(n.id);
+            if (!kids.length) return;
+            if (e.altKey) toggleDeep(n);
+            else toggle(n.id);
           }}
         >
           {kids.length > 0 && <Icon name={isOpen ? 'chevronDown' : 'chevronRight'} size={12} />}
@@ -2780,12 +3190,31 @@ function LayerTree({
             onBlur={onRenameEnd}
           />
         ) : (
-          <span className="layer-label">{n.name}</span>
+          <span
+            className="layer-label"
+            onDoubleClick={(e) => {
+              if (!onStartRename || n.id.includes('/')) return;
+              e.stopPropagation();
+              onStartRename(n.id);
+            }}
+          >
+            {n.name}
+          </span>
         )}
         {/* Tag semantik (v7, frame/text): chip mono `<tag>` di ujung baris — metadata ekspor, bukan geometri. */}
         {typeof tag === 'string' && tag !== '' && <span className="layer-tag">{`<${tag}>`}</span>}
         {/* Kunci per execute: execute berikutnya pada node yang sama memutar ulang pudar titik. */}
         {(mark === 'agent' || mark === 'changed') && <i key={m?.key ?? mark} className="layer-agent-dot" aria-hidden="true" />}
+        {onLayerState && n.type !== 'board' && !n.id.includes('/') && (
+          <span className="layer-state">
+            <button type="button" className={`layer-state-btn${isLocked ? ' on' : ''}`} aria-label={isLocked ? `Unlock ${n.name}` : `Lock ${n.name}`} title={isLocked ? 'Unlock' : 'Lock'} onClick={(e) => (e.stopPropagation(), onLayerState(n.id, 'lock'))}>
+              <Icon name={isLocked ? 'lock' : 'unlock'} size={13} />
+            </button>
+            <button type="button" className={`layer-state-btn${isHidden ? ' on' : ''}`} aria-label={isHidden ? `Show ${n.name}` : `Hide ${n.name}`} title={isHidden ? 'Show' : 'Hide'} onClick={(e) => (e.stopPropagation(), onLayerState(n.id, 'hide'))}>
+              <Icon name={isHidden ? 'eyeOff' : 'eye'} size={13} />
+            </button>
+          </span>
+        )}
       </div>,
     );
     if (isOpen) for (const c of kids) walk(c, depth + 1);

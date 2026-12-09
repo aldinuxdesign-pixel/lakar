@@ -590,6 +590,9 @@ export type EffectsLike = {
   readonly blur?: unknown;
   readonly backdropBlur?: unknown;
   readonly rotation?: unknown;
+  readonly flipX?: unknown;
+  readonly flipY?: unknown;
+  readonly hidden?: unknown;
 };
 
 /**
@@ -608,7 +611,10 @@ export function effectDecls(e: EffectsLike, scrollY = 0, filters: readonly strin
   if (perspective !== undefined) transform.push(`perspective(${perspective}px)`);
   if (scrollY) transform.push(`translateY(${-scrollY}px)`);
   if (isNum(e.rotation) && e.rotation) transform.push(`rotate(${e.rotation}deg)`);
+  if (e.flipX === true || e.flipY === true) transform.push(`scale(${e.flipX === true ? -1 : 1}, ${e.flipY === true ? -1 : 1})`);
   if (transform.length) out.push(['transform', transform.join(' ')], ['transform-origin', '50% 50%']);
+  // Disembunyikan (v20): diterapkan sesudah deklarasi layout, jadi menimpa `display` bawaan node.
+  if (e.hidden === true) out.push(['display', 'none']);
   return out;
 }
 

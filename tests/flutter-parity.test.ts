@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { parseDocument } from '../packages/core/src/index.ts';
 import { IconCatalog } from '../packages/icons/src/index.ts';
-import { expandInstances, resolveDocument, type IconGlyph, type LakarDocument } from '../packages/schema/src/index.ts';
+import { expandInstances, resolveDocument, type BoardNode, type IconGlyph, type LakarDocument } from '../packages/schema/src/index.ts';
 import { generateCode, iconRefs } from '../packages/codegen/src/index.ts';
 import { addAsset, browserInstalled, comparePngs, currentPage, INTER_FILES, interFaces, OUT_DIR, render, start, stop } from '../packages/render/test/harness.ts';
 import { DOC_CORPUS_ASSETS_DIR, loadDocCorpus } from './support/doc-corpus.ts';
@@ -106,7 +106,7 @@ function writeProject(): void {
     }
     const main = out.files[0]!;
     const cls = /^class (\w+) extends StatelessWidget/m.exec(main.contents)![1]!;
-    const board = c.doc.pages.flatMap((p) => p.children).find((b) => b.id === c.boardId)!;
+    const board = c.doc.pages.flatMap((p) => p.children).find((b) => b.id === c.boardId)! as BoardNode;
     const assets = [...new Set([...main.contents.matchAll(/AssetImage\('([^']+)'\)/g)].map((m) => m[1]!))];
     imports.push(`import 'cases/${c.id}/${main.path}' as ${c.id};`);
     entries.push(
