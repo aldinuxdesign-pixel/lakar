@@ -64,6 +64,7 @@ import {
   rotateOps,
   selectAllIds,
   selectInverseIds,
+  selectSimilarIds,
   selectionAfter,
   shortcutAction,
   siblingIdOf,
@@ -1896,6 +1897,13 @@ export function Viewer({ slug }: { slug: string }) {
         setSelection(selectInverseIds(sceneRef.current?.() ?? [], selectionRef.current));
         return;
       }
+      if ('selectSimilar' in s) {
+        e.preventDefault();
+        const d = docRef.current;
+        if (!d || !selectionRef.current.length) return;
+        setSelection(selectSimilarIds(sceneRef.current?.() ?? [], selectionRef.current, (id) => similarSig(findNode(d, id))));
+        return;
+      }
       // Navigasi seleksi (Figma): Enter masuk kontainer, Shift+Enter/`\' parent, Tab/Shift+Tab sibling.
       if ('enter' in s || 'parent' in s || 'sibling' in s) {
         if (e.target instanceof Element && e.target.closest('button, a, [role="menuitem"], [role="treeitem"]')) return;
@@ -2856,6 +2864,17 @@ function RestoreDialog({ entry, busy, error, onCancel, onConfirm }: { entry: His
       </div>
     </Modal>
   );
+}
+
+/** Tanda tangan "layer serupa" (⌥⌘A): tipe + fill utama + stroke + gaya teks / ikon / master instance. */
+function similarSig(n: unknown): string | undefined {
+  if (!n || typeof n !== 'object') return undefined;
+  const o = n as { type?: string; fills?: { type?: string; color?: unknown }[]; stroke?: { color?: unknown }; size?: unknown; weight?: unknown; font?: unknown; icon?: unknown; ref?: unknown; component?: unknown };
+  const f = o.fills?.[0];
+  const fill = f ? `${f.type ?? ''}:${JSON.stringify(f.color ?? '')}` : '';
+  const text = o.type === 'text' ? `${JSON.stringify(o.size ?? '')}/${JSON.stringify(o.weight ?? '')}/${JSON.stringify(o.font ?? '')}` : '';
+  const extra = `${o.type === 'icon' ? JSON.stringify(o.icon ?? '') : ''}${typeof o.ref === 'string' ? `ref:${o.ref}` : ''}`;
+  return `${o.type ?? ''}|${fill}|${JSON.stringify(o.stroke?.color ?? '')}|${text}|${extra}`;
 }
 
 function LayerTree({

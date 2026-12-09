@@ -1152,17 +1152,42 @@ export function Canvas({
   );
 
   /** Zoom to selection (Shift+2 / item menu): kamera membingkai union box seleksi; zoom > 1 diizinkan (beda dari Fit). */
+  const zoomToBox = useCallback(
+    (bound: { x: number; y: number; w: number; h: number } | undefined) => {
+      if (!bound || size.w <= 0 || size.h <= 0) return;
+      takeOver();
+      const z = clampZoom(Math.min((size.w - FIT_PAD * 2) / Math.max(1, bound.w), (size.h - FIT_PAD * 2 - 24) / Math.max(1, bound.h)));
+      setCam({ z, x: size.w / 2 - (bound.x + bound.w / 2) * z, y: size.h / 2 - (bound.y + bound.h / 2) * z + 12 });
+    },
+    [size, takeOver],
+  );
   const zoomToSelection = useCallback(() => {
     const boxes = selectionRef.current.flatMap((id) => {
       const b = editRef.current?.nodeGeo(id)?.box;
       return b ? [b] : [];
     });
-    const bound = unionBox(boxes);
-    if (!bound || size.w <= 0 || size.h <= 0) return;
-    takeOver();
-    const z = clampZoom(Math.min((size.w - FIT_PAD * 2) / Math.max(1, bound.w), (size.h - FIT_PAD * 2 - 24) / Math.max(1, bound.h)));
-    setCam({ z, x: size.w / 2 - (bound.x + bound.w / 2) * z, y: size.h / 2 - (bound.y + bound.h / 2) * z + 12 });
-  }, [size, takeOver]);
+    zoomToBox(unionBox(boxes));
+  }, [zoomToBox]);
+  /**
+   * N / Shift+N (Figma): frame level atas berikutnya/sebelumnya (board dan frame bebas, urutan dokumen) dipilih lalu
+   * dibingkai kamera. Acuan = akar halaman dari seleksi primer; tanpa seleksi mulai dari frame pertama/terakhir.
+   */
+  const framesRef = useRef(boards);
+  framesRef.current = boards;
+  const gotoFrame = useCallback(
+    (dir: 1 | -1) => {
+      const frames = framesRef.current.filter((b) => !b.free || b.free === 'frame');
+      if (!frames.length) return;
+      let rootId: string | undefined = selectionRef.current[selectionRef.current.length - 1];
+      for (let g = rootId ? editRef.current?.nodeGeo(rootId) : undefined; g; g = g.parentId ? editRef.current?.nodeGeo(g.parentId) : undefined) rootId = g.id;
+      const at = frames.findIndex((f) => f.id === rootId);
+      const next = frames[at < 0 ? (dir === 1 ? 0 : frames.length - 1) : (at + dir + frames.length) % frames.length]!;
+      selectIds([next.id]);
+      const g = editRef.current?.nodeGeo(next.id);
+      zoomToBox(g?.box ?? { x: next.x, y: next.y, w: next.width, h: next.height });
+    },
+    [selectIds, zoomToBox],
+  );
 
   // Wheel: ctrl/⌘ (atau pinch) = zoom di kursor, selain itu pan. Listener non-pasif supaya halaman tidak ikut zoom.
   useEffect(() => {
@@ -1247,6 +1272,10 @@ export function Canvas({
       } else if (e.key === '!' || (e.shiftKey && e.code === 'Digit1')) fit();
       else if (e.key === ')' || (e.shiftKey && e.code === 'Digit0')) zoomTo(1);
       else if (e.key === '@' || (e.shiftKey && e.code === 'Digit2')) zoomToSelection();
+      else if (e.code === 'KeyN') {
+        e.preventDefault();
+        gotoFrame(e.shiftKey ? -1 : 1);
+      }
       else if (e.key === '+' || e.key === '=') zoomAt(1.25, size.w / 2, size.h / 2);
       else if (e.key === '-') zoomAt(1 / 1.25, size.w / 2, size.h / 2);
       else if (e.key === 'Escape') {
@@ -1291,7 +1320,7 @@ export function Canvas({
       window.removeEventListener('keyup', up);
       window.removeEventListener('blur', blur);
     };
-  }, [fit, zoomAt, zoomTo, zoomToSelection, size, onSelect, selectIds, canInsert, canPen, canComment, cancelEdit]);
+  }, [fit, zoomAt, zoomTo, zoomToSelection, gotoFrame, size, onSelect, selectIds, canInsert, canPen, canComment, cancelEdit]);
 
   const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if ((e.target as HTMLElement).closest('.canvas-overlay-ui')) return;

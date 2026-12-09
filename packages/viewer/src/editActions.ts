@@ -4,7 +4,7 @@
 // Murni: tanpa DOM dan tanpa IO. `scene` = pohon geometri board halaman aktif (gesture.ts, koordinat halaman).
 import { copyName, isAutoTextName, textLayerName } from './layerNames.js';
 import type { DocOp } from '@lakar/schema';
-import { indexGeo, moveOps, unionBox, type Box, type GeoNode } from './gesture.js';
+import { indexGeo, isUnpickable, moveOps, unionBox, type Box, type GeoNode } from './gesture.js';
 
 /** Bulat ke integer tanpa -0. */
 const rnd = (v: number): number => Math.round(v) + 0;
@@ -576,6 +576,7 @@ export type ShortcutIntent =
   | { action: EditAction }
   | { selectAll: true }
   | { selectInverse: true }
+  | { selectSimilar: true }
   | { enter: true }
   | { parent: true }
   | { sibling: 1 | -1 }
@@ -621,6 +622,8 @@ export function shortcutAction(e: ShortcutKey, { mac = IS_MAC }: { mac?: boolean
     if (e.shiftKey) return e.code === 'KeyK' ? { gotoMain: true } : e.code === 'KeyR' ? { action: 'fit-content' } : undefined;
     if (e.code === 'Comma' || e.code === 'Period') return { textStyle: `weight${e.code === 'Comma' ? '-' : '+'}` };
     if (e.key === 'Enter') return undefined;
+    // ⌥⌘A / Ctrl+Alt+A (Figma "Select matching layers").
+    if (e.code === 'KeyA') return { selectSimilar: true };
     return e.code === 'KeyK'
       ? { action: 'create-component' }
       : e.code === 'KeyB'
@@ -733,6 +736,25 @@ export function viewShortcut(e: ShortcutKey): { view: ViewKey; tab?: number } | 
 export function selectInverseIds(scene: readonly GeoNode[], ids: readonly string[]): string[] {
   const sel = new Set(ids);
   return selectAllIds(scene, ids).filter((id) => !sel.has(id));
+}
+
+/**
+ * ⌥⌘A (Figma "Select matching layers"): semua node di halaman yang tanda tangannya (`sig`: tipe + gaya utama, dari
+ * dokumen) sama dengan salah satu node terpilih. Isi instance (alamat komposit) dan layer tersembunyi/terkunci
+ * dilewati; board hanya ikut bila sumbernya board.
+ */
+export function selectSimilarIds(scene: readonly GeoNode[], ids: readonly string[], sig: (id: string) => string | undefined): string[] {
+  const want = new Set(ids.map(sig).filter((x): x is string => x !== undefined));
+  if (!want.size) return [...ids];
+  const out: string[] = [];
+  const walk = (n: GeoNode) => {
+    if (isUnpickable(n) || n.id.includes('/')) return;
+    const k = sig(n.id);
+    if (k !== undefined && want.has(k)) out.push(n.id);
+    if (n.component !== 'instance') n.children.forEach(walk);
+  };
+  scene.forEach(walk);
+  return out;
 }
 
 /** Enter (Figma): satu kontainer terpilih (frame/board/instance dengan anak) → anak pertama; selain itu undefined. */

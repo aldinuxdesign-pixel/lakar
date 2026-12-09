@@ -21,6 +21,7 @@ import {
   marqueeNested,
   marqueeSelect,
   moveOps,
+  normAngle,
   pickTarget,
   posBadge,
   reorderHint,
@@ -32,6 +33,7 @@ import {
   resizeBox,
   resizeBoxMod,
   resizeOp,
+  rotateDelta,
   scaleBox,
   SECTION_PAD,
   sectionDrop,
@@ -81,7 +83,9 @@ type Gesture =
   | (Base & { kind: 'marquee'; p: Point; picked: GeoNode | undefined; candidates: GeoNode[]; base: string[]; shift: boolean; nested: boolean })
   | (Base & { kind: 'move'; d: Point; nodes: GeoNode[]; saver: Saver; snap?: Snap; p?: Point; plan?: DropPlan; ghosts?: Ghost[] })
   | (Base & { kind: 'reorder'; p: Point; node: GeoNode; plan: DropPlan; saver: Saver; ghost: HTMLElement | undefined; /** Alt ditahan: duplikat (asli tidak diredupkan). */ alt?: boolean })
-  | (Base & { kind: 'resize'; handle: Handle; members: GeoNode[]; from: Box; to: Box; saver: Saver; p?: Point; snap?: Snap });
+  | (Base & { kind: 'resize'; handle: Handle; members: GeoNode[]; from: Box; to: Box; saver: Saver; p?: Point; snap?: Snap })
+  /** Putar (Figma: tarik di luar sudut seleksi): Δ derajat terhadap rotasi tersimpan tiap anggota, di sekitar pusatnya. */
+  | (Base & { kind: 'rotate'; members: GeoNode[]; center: Point; a0: number; delta: number; saver: Saver; p?: Point });
 
 /**
  * Pratinjau yang ditahan sesudah commit (agen-di-canvas story 3): berlaku sampai setiap board tersentuh di-mount dari
@@ -237,7 +241,7 @@ export function useCanvasEdit({
   const cancel = useCallback(() => {
     const g = gRef.current;
     if (!g) return false;
-    if (g.kind === 'move' || g.kind === 'reorder' || g.kind === 'resize') g.saver.restore();
+    if (g.kind === 'move' || g.kind === 'reorder' || g.kind === 'resize' || g.kind === 'rotate') g.saver.restore();
     endGhost(g);
     setGesture(null);
     return true;
@@ -444,6 +448,14 @@ export function useCanvasEdit({
       saver.set(el, 'top', `${n.y + d.y}px`);
     }
   };
+  /** Pratinjau putar: properti CSS `rotate` (dikomposisi sebelum `transform` node, pusat transform-origin 50%). */
+  const previewRotate = (members: readonly GeoNode[], delta: number, s: Saver) => {
+    for (const n of members) {
+      const host = hostOf(n.id);
+      const el = host && liveElement(host, n.id);
+      if (el) s.set(el, 'rotate', `${delta}deg`);
+    }
+  };
   /** `withHost` false: hanya elemen di shadow root (penerapan ulang pratinjau tertahan; host milik React). */
   const previewResize = (g: { members: readonly GeoNode[]; from: Box }, to: Box, s: Saver, withHost: boolean) => {
     for (const n of g.members) {
@@ -497,6 +509,18 @@ export function useCanvasEdit({
       if (ops.length && onCommitRef.current) {
         cancel();
         void onCommitRef.current(ops, `Hug contents of ${index.get(sel[0]!)!.name}`);
+        return true;
+      }
+    }
+    // Zona putar di luar sudut seleksi: anggota diputar di tempat (properti CSS `rotate` sebagai pratinjau, menumpuk
+    // di atas transform node sehingga flip/rotasi tersimpan tetap; commit = rotation + Δ).
+    if (target.closest('[data-rotate]') && canEdit && sel.length) {
+      const members = topMost(sel).filter((n) => n.type !== 'board' && !n.id.includes('/'));
+      const ub = unionBox(members.map((n) => n.box));
+      if (ub && members.length) {
+        const center = { x: ub.x + ub.w / 2, y: ub.y + ub.h / 2 };
+        const a0 = (Math.atan2(p.y - center.y, p.x - center.x) * 180) / Math.PI;
+        setGesture({ ...base, kind: 'rotate', members, center, a0, delta: 0, saver: styleSaver(), mounts: mountsOf(members.map((n) => n.id)) });
         return true;
       }
     }
@@ -574,7 +598,7 @@ export function useCanvasEdit({
     if (!g) {
       // Hover (desain "Hover Outline"): target klik di bawah kursor.
       if (active && hoverable && e.pointerType !== 'touch' && e.buttons === 0) {
-        const ui = (e.target as HTMLElement).closest('.canvas-overlay-ui, [data-handle]') !== null;
+        const ui = (e.target as HTMLElement).closest('.canvas-overlay-ui, [data-handle], [data-rotate]') !== null;
         hoverPos.current = { x: e.clientX, y: e.clientY, ui };
         hoverAt(e.clientX, e.clientY, ui, e.ctrlKey || e.metaKey);
       }
@@ -647,6 +671,12 @@ export function useCanvasEdit({
       case 'reorder':
         setGesture(updateReorder(setReorderAlt(g, mods.alt), p));
         break;
+      case 'rotate': {
+        const delta = rotateDelta(g.center, g.a0, p, g.members.length === 1 ? (g.members[0]!.rotation ?? 0) : 0, mods.shift);
+        previewRotate(g.members, delta, g.saver);
+        setGesture({ ...g, moved: true, delta, p });
+        break;
+      }
       case 'resize': {
         const dx = p.x - g.p0.x;
         const dy = p.y - g.p0.y;
@@ -759,6 +789,18 @@ export function useCanvasEdit({
         commit(ops, label, [g.node.id], plan.kind === 'absolute' || plan.kind === 'page' ? new Map([[g.node.id, db]]) : new Map(), g.saver, (s) => dimNode(g.node.id, s));
         break;
       }
+      case 'rotate': {
+        if (!g.moved || g.delta === 0) {
+          g.saver.restore();
+          break;
+        }
+        const ops: DocOp[] = g.members.map((n) => {
+          const r = Math.round(normAngle((n.rotation ?? 0) + g.delta) * 100) / 100;
+          return { op: 'update', id: n.id, patch: { rotation: r === 0 ? null : r } };
+        });
+        commit(ops, g.members.length === 1 ? `Rotate ${g.members[0]!.name}` : `Rotate ${g.members.length} layers`, g.members.map((n) => n.id), new Map(), g.saver, (s) => previewRotate(g.members, g.delta, s));
+        break;
+      }
       case 'resize': {
         if (!g.moved) {
           g.saver.restore();
@@ -814,13 +856,13 @@ export function useCanvasEdit({
   // jadi kunci sumbu, rasio, dari-pusat, dan duplikat langsung berlaku seperti di Figma.
   const stepRef = useRef(step);
   stepRef.current = step;
-  const modGesture = gesture?.kind === 'move' || gesture?.kind === 'resize' || gesture?.kind === 'reorder';
+  const modGesture = gesture?.kind === 'move' || gesture?.kind === 'resize' || gesture?.kind === 'reorder' || gesture?.kind === 'rotate';
   useEffect(() => {
     if (!modGesture) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Shift' && e.key !== 'Alt') return;
       const g = gRef.current;
-      if (!g || (g.kind !== 'move' && g.kind !== 'resize' && g.kind !== 'reorder') || !g.p) return;
+      if (!g || (g.kind !== 'move' && g.kind !== 'resize' && g.kind !== 'reorder' && g.kind !== 'rotate') || !g.p) return;
       if (e.key === 'Alt') e.preventDefault();
       stepRef.current(g, g.p, { shift: e.shiftKey, alt: e.altKey });
     };
@@ -1078,7 +1120,14 @@ export function useCanvasEdit({
       if (members.length > 1) for (const m of members) overlay.push(<div key={`member:${m.id}`} className={`edit-member${tone ? ' component' : ''}`} style={scr(m.b)} />);
       overlay.push(
         // Saat move badge menunjukkan posisi bulat yang akan di-commit (desain fvbjN "664, 64").
-        <SelectionBox key="selection" style={scr(bound)} handles={canEdit && !(gesture?.kind === 'move')} label={gesture?.kind === 'move' ? posBadge(members.length, bound) : sizeBadge(members.length, bound)} tone={tone} />,
+        <SelectionBox
+          key="selection"
+          style={scr(bound)}
+          handles={canEdit && !(gesture?.kind === 'move')}
+          rotate={canEdit && gesture?.kind !== 'move' && members.every((m) => index.get(m.id)?.type !== 'board' && !m.id.includes('/'))}
+          label={gesture?.kind === 'move' ? posBadge(members.length, bound) : gesture?.kind === 'rotate' && gesture.moved ? `${normAngle((gesture.members.length === 1 ? (gesture.members[0]!.rotation ?? 0) : 0) + gesture.delta).toFixed(0)}°` : sizeBadge(members.length, bound)}
+          tone={tone}
+        />,
       );
       // Pratinjau kontainer tujuan reparent selama geser (§D): outline board/frame 'none' atau bar+hint kontainer flow.
       if (gesture?.kind === 'move' && gesture.plan) overlay.push(...dropVisuals(gesture.plan, 'm:'));
@@ -1221,10 +1270,12 @@ const applyResizeSnap = (to: Box, handle: Handle, s: Snap): Box => {
 const memberBox = (g: { members: readonly GeoNode[]; from: Box }, n: GeoNode, to: Box): Box => committedBox(n, g.members.length === 1 ? to : scaleBox(n.box, g.from, to));
 
 /** Kotak seleksi (desain "Selection"): garis 1.5px accent, 8 handle putih, badge ukuran di bawah. */
-export function SelectionBox({ style, handles, label, tone }: { style: CSSProperties; handles: boolean; label: string; tone?: 'component' | undefined }) {
+export function SelectionBox({ style, handles, label, tone, rotate }: { style: CSSProperties; handles: boolean; label: string; tone?: 'component' | undefined; rotate?: boolean | undefined }) {
   return (
     <div className={`selection${tone ? ` ${tone}` : ''}`} style={style}>
       {/* Sisi seleksi bisa ditarik di sepanjang garisnya (paritas Figma), bukan hanya di handle tengah; handle sudut di atasnya. */}
+      {/* Zona putar (Figma): tepat di luar tiap sudut, di bawah handle sudut. */}
+      {handles && rotate && (['nw', 'ne', 'se', 'sw'] as const).map((h) => <i key={`rot-${h}`} className={`rotate-zone ${h}`} data-rotate={h} />)}
       {handles && (['n', 'e', 's', 'w'] as const).map((h) => <i key={`edge-${h}`} className={`edge ${h}`} data-handle={h} style={{ cursor: HANDLE_CURSOR[h] }} />)}
       {HANDLES.map((h) => (
         <i key={h} className={`handle ${h}${handles ? ' active' : ''}`} data-handle={handles ? h : undefined} style={handles ? { cursor: HANDLE_CURSOR[h] } : undefined} />
