@@ -10222,6 +10222,9 @@ button.panel-tab:hover {
   user-select: none;
   box-shadow: 0 0 0 2px var(--bg, #ffffff);
 }
+.canvas-actions .peer-chip {
+  box-shadow: 0 0 0 2px var(--surface);
+}
 .peer-chip.agent {
   border-radius: 6px;
 }
@@ -10281,6 +10284,211 @@ button.panel-tab:hover {
   .peer-cursor-body {
     animation: none;
   }
+}
+
+/* ---- Presence ala Figma: seleksi peer, Follow/Spotlight, cursor chat. Warna --who sama dengan chip/kursor. ---- */
+.peer-selection,
+.peer-selection-tag,
+.peer-follow-frame,
+.peer-follow-pill {
+  --who: var(--agent);
+}
+.peer-selection.codex,
+.peer-selection-tag.codex,
+.peer-follow-frame.codex,
+.peer-follow-pill.codex {
+  --who: var(--codex);
+}
+.peer-selection.violet,
+.peer-selection-tag.violet,
+.peer-follow-frame.violet,
+.peer-follow-pill.violet {
+  --who: var(--agent-violet);
+}
+.peer-selection.emerald,
+.peer-selection-tag.emerald,
+.peer-follow-frame.emerald,
+.peer-follow-pill.emerald {
+  --who: var(--agent-emerald);
+}
+.peer-selection.pink,
+.peer-selection-tag.pink,
+.peer-follow-frame.pink,
+.peer-follow-pill.pink {
+  --who: var(--agent-pink);
+}
+.peer-follow-frame.self {
+  --who: var(--accent);
+}
+/* Desktop: chip peer di pojok kanan atas canvas (topbar viewer hanya ada di mobile). */
+.canvas-actions .viewer-peer-chips {
+  height: 32px;
+  margin-left: 0;
+  padding: 0 6px 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+}
+@media (max-width: 767.98px) {
+  .canvas-actions .viewer-peer-chips {
+    display: none;
+  }
+}
+/* Chip peer = tombol Follow. */
+button.peer-chip {
+  border: 0;
+  padding: 0;
+  font-family: inherit;
+  cursor: pointer;
+}
+button.peer-chip:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.peer-chip.following {
+  box-shadow:
+    0 0 0 2px var(--bg, #ffffff),
+    0 0 0 4px var(--who);
+}
+.peer-spotlight {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  min-width: 22px;
+  margin-left: 2px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 11px;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.peer-spotlight:hover {
+  background: var(--surface-alt, #ececf2);
+  color: var(--text);
+}
+.peer-spotlight.on {
+  padding: 0 8px 0 6px;
+  background: var(--accent);
+  color: #ffffff;
+}
+.peer-spotlight:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+/* Seleksi peer: outline 1.5px warna peer + tag nama di sudut kiri atas (di bawah seleksi kita). */
+.peer-selection {
+  position: absolute;
+  pointer-events: none;
+  outline: 1.5px solid var(--who);
+}
+.peer-selection-tag {
+  position: absolute;
+  transform: translateY(-100%);
+  margin-top: -2px;
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 1px 5px;
+  border-radius: 3px 3px 3px 0;
+  background: var(--who);
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 14px;
+  white-space: nowrap;
+  pointer-events: none;
+}
+/* Follow/Spotlight: bingkai warna peer di tepi canvas + pill status di atas tengah. */
+.peer-follow-frame {
+  position: absolute;
+  inset: 0;
+  border: 2px solid var(--who);
+  pointer-events: none;
+  z-index: 5;
+}
+.peer-follow-pill {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 6;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 4px 4px 10px;
+  border-radius: 8px;
+  background: var(--who);
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 16px;
+  box-shadow: 0 2px 8px rgb(0 0 0 / 0.2);
+  white-space: nowrap;
+}
+.peer-follow-pill button {
+  border: 0;
+  border-radius: 5px;
+  padding: 2px 8px;
+  background: rgb(255 255 255 / 0.22);
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.peer-follow-pill button:hover {
+  background: rgb(255 255 255 / 0.34);
+}
+/* Cursor chat: gelembung peer menggantikan tag nama; input lokal mengikuti kursor kita. */
+.peer-cursor-chat {
+  position: absolute;
+  left: 12px;
+  top: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  width: max-content;
+  max-width: 240px;
+  padding: 6px 10px 7px;
+  border-radius: 4px 14px 14px 14px;
+  background: var(--who);
+  color: #ffffff;
+  box-shadow: 0 2px 8px rgb(0 0 0 / 0.25);
+}
+.peer-cursor-chat-name {
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 12px;
+  opacity: 0.8;
+}
+.peer-cursor-chat-text {
+  font-size: 13px;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+}
+.cursor-chat {
+  position: absolute;
+  z-index: 7;
+  transform: translate(12px, 16px);
+}
+.cursor-chat-input {
+  width: 220px;
+  padding: 7px 12px;
+  border: 0;
+  border-radius: 4px 14px 14px 14px;
+  background: var(--accent);
+  color: #ffffff;
+  font: inherit;
+  font-size: 13px;
+  line-height: 18px;
+  box-shadow: 0 2px 8px rgb(0 0 0 / 0.25);
+  outline: none;
+}
+.cursor-chat-input::placeholder {
+  color: rgb(255 255 255 / 0.7);
 }
 
 /* ---- Dialog Share (plan-share-link-ui, mockup KxNaI) ---- */

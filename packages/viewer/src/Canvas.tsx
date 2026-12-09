@@ -45,6 +45,7 @@ import { animateReveal, applySkeletonStyle, hasNode } from './agentFx';
 import { filledSince, skeletonCss, skeletonEntries } from './skeleton';
 import { drawBox, pinchCamera, pointerIntent, TAP_SLOP, type DrawBox, type Point } from './sheet';
 import type { Camera } from './viewState';
+import { CHAT_MAX, followCam, sameCam, viewOf, type ViewRect } from './collab';
 
 /** Board kanvas: `height` selalu angka (board `height:'hug'` = tinggi terukur, `hug: true`; boardHeight.ts). */
 /**
@@ -453,7 +454,17 @@ function ConnectionLayer({
   );
 }
 /** Peer room lain yang tampil di canvas (collab story 5): kursor koordinat dokumen + label nama. */
-export type CanvasPeer = { peerId: string; name: string; kind: 'human' | 'agent'; color: string; cursor?: { x: number; y: number } | null };
+export type CanvasPeer = {
+  peerId: string;
+  name: string;
+  kind: 'human' | 'agent';
+  color: string;
+  cursor?: { x: number; y: number } | null;
+  /** Node yang dipilih peer (outline warna peer + tag nama, ala Figma). */
+  selection?: readonly string[];
+  /** Cursor chat peer (gelembung di bawah kursornya). */
+  chat?: string;
+};
 
 /** Kursor peer room: pointer + tag nama warna peer; posisi meluncur (`useGlide`) seperti kursor agen. */
 function PeerCursor({ p, x, y, cam }: { p: CanvasPeer; x: number; y: number; cam: Camera }) {
@@ -464,7 +475,14 @@ function PeerCursor({ p, x, y, cam }: { p: CanvasPeer; x: number; y: number; cam
         <svg className="peer-cursor-pointer" width="16" height="18" viewBox="0 0 16 18" aria-hidden="true">
           <path d="M1 1 L1 15 L5 11.5 L8 17 L10.5 15.8 L7.6 10.4 L13 10.4 Z" />
         </svg>
-        <div className="peer-cursor-tag">{p.name}</div>
+        {p.chat ? (
+          <div className="peer-cursor-chat">
+            <span className="peer-cursor-chat-name">{p.name}</span>
+            <span className="peer-cursor-chat-text">{p.chat}</span>
+          </div>
+        ) : (
+          <div className="peer-cursor-tag">{p.name}</div>
+        )}
       </div>
     </div>
   );
@@ -676,6 +694,10 @@ export function Canvas({
   working = [],
   peers,
   onCursor,
+  followView,
+  onUserCamera,
+  onView,
+  onChat,
   pending,
   fades,
   fadeEpoch = 0,
@@ -791,6 +813,14 @@ export function Canvas({
   peers?: readonly CanvasPeer[];
   /** Kursor lokal bergerak/keluar canvas (koordinat dokumen): pemanggil meneruskannya sebagai presence room ber-throttle. */
   onCursor?: ((at: { x: number; y: number } | undefined) => void) | undefined;
+  /** Follow peer: kamera terus membingkai area dokumen yang dilihat peer (berubah → kamera ikut, tanpa animasi). */
+  followView?: ViewRect | undefined;
+  /** Pengguna sendiri menggerakkan kamera (wheel, pan, zoom, klik canvas): pemanggil menghentikan Follow. */
+  onUserCamera?: (() => void) | undefined;
+  /** Area dokumen yang tampil berubah (presence `view` untuk peer yang mengikuti kita). */
+  onView?: ((v: ViewRect) => void) | undefined;
+  /** Cursor chat (`/`): teks yang sedang diketik (null = ditutup). Undefined = fitur mati (bukan room). */
+  onChat?: ((text: string | null, done?: boolean) => void) | undefined;
   /** Sesi yang menjalankan execute pertamanya (board belum diketahui): label Generating tingkat dokumen. */
   pending?: readonly PendingAgent[];
   /** Rencana fade-in node baru dari execute agen (`fadePlans`, spec-canvas-agent-effects). */
@@ -842,6 +872,23 @@ export function Canvas({
     if (fitted) onCameraRef.current?.(cam);
   }, [cam, fitted]);
   const [tool, setTool] = useState<Tool>('select');
+  // Cursor chat (Figma `/`): input kecil mengikuti kursor; teks disiarkan live lewat presence room.
+  const [chat, setChat] = useState<{ x: number; y: number; text: string } | undefined>(undefined);
+  /** Posisi pointer terakhir di canvas (piksel relatif canvas) — titik buka cursor chat. */
+  const lastPointer = useRef<{ x: number; y: number } | undefined>(undefined);
+  const onChatRef = useRef(onChat);
+  onChatRef.current = onChat;
+  const closeChat = useCallback((send: boolean) => {
+    setChat((c) => {
+      // Enter/blur: pesan tetap tampil sebentar di peer (pemanggil yang menghapus); Esc: langsung hilang.
+      if (c) onChatRef.current?.(send && c.text.trim() ? c.text : null, true);
+      return undefined;
+    });
+  }, []);
+  // Bukan room lagi (leave/putus): input ditutup.
+  useEffect(() => {
+    if (!onChat) setChat(undefined);
+  }, [onChat]);
   // Tool aktif dilaporkan ke Viewer (panel preset Frame di sidebar kanan, paritas Figma); Viewer bisa mengembalikan
   // tool lewat `toolRef` (mis. sesudah preset dipilih → Select).
   const onToolChangeRef = useRef(onToolChange);
@@ -885,6 +932,7 @@ export function Canvas({
     onPanel: onPathEdit,
   });
   const pathMode = paths.editingId !== undefined || paths.penDrawing;
+  const peerSel = useMemo(() => peers?.flatMap((p) => (p.selection?.length ? [{ key: p.peerId, name: p.name, color: p.color, ids: p.selection }] : [])), [peers]);
   const edit = useCanvasEdit({
     section: ref,
     cam,
@@ -904,6 +952,7 @@ export function Canvas({
     spaceHeld,
     onDuplicate: onCommitDuplicate,
     externalHover: layerHover,
+    peerSelections: preview ? undefined : peerSel,
   });
   editRef.current = edit;
   useEffect(() => {
@@ -1046,9 +1095,12 @@ export function Canvas({
   useEffect(() => stopAnim, [stopAnim]);
   /** Saat terakhir pengguna menggerakkan kamera (wheel, zoom, pointer): Follow agen yang masih menunggu dibatalkan. */
   const userCamAt = useRef(-Infinity);
+  const onUserCameraRef = useRef(onUserCamera);
+  onUserCameraRef.current = onUserCamera;
   const takeOver = useCallback(() => {
     stopAnim();
     userCamAt.current = performance.now();
+    onUserCameraRef.current?.();
   }, [stopAnim]);
 
   useLayoutEffect(() => {
@@ -1143,6 +1195,22 @@ export function Canvas({
     };
     anim.current = requestAnimationFrame(step);
   }, [focus, fitted, size, boards, onFocused, stopAnim, followTick]);
+
+  // Follow peer room: kamera membingkai area yang dilihat peer. Pesan presence datang ~20 Hz, jadi kamera
+  // diset langsung (tanpa animasi); perubahan sub-piksel diabaikan supaya tidak memicu render tiap pesan.
+  useEffect(() => {
+    if (!followView || !fitted || size.w <= 0 || size.h <= 0) return;
+    const to = followCam(followView, size.w, size.h, clampZoom);
+    if (sameCam(camRef.current, to)) return;
+    stopAnim();
+    setCam(to);
+  }, [followView, fitted, size, stopAnim]);
+  // Area tampil kita → presence `view` (peer yang mengikuti kita). Pemanggil yang men-throttle.
+  const onViewRef = useRef(onView);
+  onViewRef.current = onView;
+  useEffect(() => {
+    if (fitted && size.w > 0 && size.h > 0) onViewRef.current?.(viewOf(cam, size.w, size.h));
+  }, [cam, size, fitted]);
 
   const zoomAt = useCallback((factor: number, sx: number, sy: number) => {
     takeOver();
@@ -1241,6 +1309,13 @@ export function Canvas({
     const down = (e: KeyboardEvent) => {
       // Dialog atau menu terbuka: shortcut kanvas tidak berlaku.
       if (typing(e) || document.querySelector('.modal-scrim, .menu-layer')) return;
+      if (e.key === '/' && !e.metaKey && !e.ctrlKey && !e.altKey && onChatRef.current) {
+        e.preventDefault();
+        const el = ref.current;
+        const at = lastPointer.current ?? (el ? { x: el.clientWidth / 2, y: el.clientHeight / 2 } : { x: 0, y: 0 });
+        setChat({ ...at, text: '' });
+        return;
+      }
       if ((e.metaKey || e.ctrlKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'k') {
         if (canInsert) {
           e.preventDefault();
@@ -1375,9 +1450,15 @@ export function Canvas({
   const onPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
     cursorClient.current = { x: e.clientX, y: e.clientY };
     // Presence room (collab story 5): koordinat dokumen kursor (rumus sama dengan `insertAt`); pemanggil ber-throttle.
-    if (onCursor) {
-      const at = pagePoint(e.clientX, e.clientY);
-      if (at) onCursor(at);
+    {
+      const r = e.currentTarget.getBoundingClientRect();
+      const local = { x: e.clientX - r.left, y: e.clientY - r.top };
+      lastPointer.current = local;
+      if (chat) setChat((c) => (c ? { ...c, ...local } : c));
+      if (onCursor) {
+        const at = pagePoint(e.clientX, e.clientY);
+        if (at) onCursor(at);
+      }
     }
     if (touches.current.has(e.pointerId)) touches.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
     const p = pinch.current;
@@ -1702,6 +1783,29 @@ export function Canvas({
 
       {/* Kursor peer room (collab story 5): terpisah dari lapisan agen (sumber event berbeda). */}
       {!preview && peers && peers.length > 0 && <PeerLayer peers={peers} cam={cam} />}
+      {chat && (
+        <div className="cursor-chat canvas-overlay-ui" style={{ left: chat.x, top: chat.y }}>
+          <input
+            className="cursor-chat-input"
+            aria-label="Cursor chat"
+            placeholder="Say something"
+            autoFocus
+            maxLength={CHAT_MAX}
+            value={chat.text}
+            onChange={(e) => {
+              const text = e.target.value;
+              setChat((c) => (c ? { ...c, text } : c));
+              onChatRef.current?.(text.trim() ? text : null);
+            }}
+            onKeyDown={(e) => {
+              e.stopPropagation();
+              if (e.key === 'Enter') closeChat(true);
+              else if (e.key === 'Escape') closeChat(false);
+            }}
+            onBlur={() => closeChat(true)}
+          />
+        </div>
+      )}
 
       {/* Pin komentar (story 9.4): avatar bulat warna penulis di titik halaman; resolved pudar + centang (toggle panel). */}
       {comments && !preview && (

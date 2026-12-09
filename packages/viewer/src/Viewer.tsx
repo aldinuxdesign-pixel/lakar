@@ -97,7 +97,8 @@ import { draggableLayer, dropZone, layerDropOps, type LayerDropZone } from './la
 import { AddLayerButton, IconPicker, Toast, type ToastState } from './AddLayer';
 import { api, ApiError, errorText, OfflineError, type FontFamily, type HistoryEntry, type ImportUrlBody, type InspectResult } from './api';
 import { Canvas, type CanvasPeer, type CanvasTool, type CanvasPreview, type CanvasView, type Focus, type Highlight, type InsertPoint } from './Canvas';
-import { peerViews, useRoomPeers, type RoomPresencePayload } from './rooms';
+import { peerViews, useRoomPeers } from './rooms';
+import { onPage, parsePresence, spotlightPeer, type ViewRect } from './collab';
 import type { PathEditPanel } from './pathTools';
 import { measuredBoards, withHeight } from './boardHeight';
 import { nextLayerName, layerNamer, renameEnvelope } from './layerNames';
@@ -137,6 +138,8 @@ import type { CommentThread } from './api';
 
 /** Interval minimum siaran presence room (collab story 5): kursor+seleksi ≈ 20 Hz dengan trailing send. */
 const PRESENCE_THROTTLE_MS = 50;
+/** Lama cursor chat tetap tampil di peer sesudah Enter. */
+const CHAT_LINGER_MS = 4000;
 /** Maks. chip peer di topbar sebelum sisanya digulung menjadi "+N". */
 const PEER_CHIPS_MAX = 3;
 /** Inisial nama peer (maks. 2 huruf) untuk chip topbar. */
@@ -853,28 +856,44 @@ export function Viewer({ slug }: { slug: string }) {
   // Peer room `@lakar/sync` (collab story 5): `joined` = dokumen ini memang room (slug `room-*` lokal → false).
   const room = useRoomPeers(slug);
   const roomPeers = useMemo(() => peerViews(room), [room]);
+  // Presence peer datang dari jaringan: selalu disanitasi (`parsePresence`) sebelum dipakai UI.
+  const peerPresence = useMemo(() => new Map(roomPeers.map((p) => [p.peerId, parsePresence(room.presence[p.peerId])])), [roomPeers, room.presence]);
+  // Kursor, seleksi, dan chat peer hanya tampil bila peer melihat halaman yang sama dengan kita.
   const canvasPeers = useMemo<CanvasPeer[]>(
     () =>
-      roomPeers.map((p) => {
-        const pr = room.presence[p.peerId] as RoomPresencePayload | undefined;
-        const cursor = pr?.cursor ? { x: pr.cursor.x, y: pr.cursor.y } : undefined;
-        return { peerId: p.peerId, name: p.name, kind: p.kind, color: p.color, ...(cursor ? { cursor } : {}) };
+      roomPeers.flatMap((p) => {
+        const pr = peerPresence.get(p.peerId) ?? {};
+        if (!onPage(pr, pageId)) return [];
+        return [{ peerId: p.peerId, name: p.name, kind: p.kind, color: p.color, ...(pr.cursor ? { cursor: pr.cursor } : {}), ...(pr.selection?.length ? { selection: pr.selection } : {}), ...(pr.chat ? { chat: pr.chat } : {}) }];
       }),
-    [roomPeers, room.presence],
+    [roomPeers, peerPresence, pageId],
   );
-  // Presence kursor + seleksi lokal disiarkan ke room maks. ~20 Hz; timer trailing menjamin posisi akhir terkirim.
-  const presenceRef = useRef<{ t: number; timer: ReturnType<typeof setTimeout> | undefined; cursor: { x: number; y: number } | undefined }>({ t: 0, timer: undefined, cursor: undefined });
+  // Presence lokal (kursor, seleksi, halaman, area tampil, chat, spotlight) disiarkan maks. ~20 Hz; timer
+  // trailing menjamin keadaan terakhir terkirim. `push` menggabungkan patch ke keadaan terakhir.
+  type LocalPresence = { cursor: { x: number; y: number } | undefined; view: ViewRect | undefined; chat: string | undefined; spotlight: boolean };
+  const presenceRef = useRef<{ t: number; timer: ReturnType<typeof setTimeout> | undefined; state: LocalPresence }>({ t: 0, timer: undefined, state: { cursor: undefined, view: undefined, chat: undefined, spotlight: false } });
   const selRef = useRef<readonly string[]>(selection);
   selRef.current = selection;
-  const publishPresence = useCallback(
-    (at: { x: number; y: number } | undefined) => {
-      if (!room.joined) return;
+  const pageRef = useRef(pageId);
+  pageRef.current = pageId;
+  const pushPresence = useCallback(
+    (patch: Partial<LocalPresence>) => {
       const r = presenceRef.current;
-      r.cursor = at;
+      r.state = { ...r.state, ...patch };
+      if (!room.joined) return;
       const fire = () => {
         r.t = Date.now();
-        const cursor = r.cursor;
-        void api.sendRoomPresence(slug, { cursor: cursor ?? null, selection: [...selRef.current] }).catch(() => {});
+        const st = r.state;
+        void api
+          .sendRoomPresence(slug, {
+            cursor: st.cursor ?? null,
+            selection: [...selRef.current],
+            ...(pageRef.current ? { page: pageRef.current } : {}),
+            ...(st.view ? { view: st.view } : {}),
+            ...(st.chat ? { chat: st.chat } : {}),
+            ...(st.spotlight ? { spotlight: true } : {}),
+          })
+          .catch(() => {});
       };
       const wait = Date.now() - r.t;
       if (wait >= PRESENCE_THROTTLE_MS) {
@@ -892,10 +911,12 @@ export function Viewer({ slug }: { slug: string }) {
     },
     [slug, room.joined],
   );
-  // Seleksi berubah tanpa gerak kursor tetap disiarkan (payload membawa posisi kursor terakhir).
+  const publishPresence = useCallback((at: { x: number; y: number } | undefined) => pushPresence({ cursor: at }), [pushPresence]);
+  const publishView = useCallback((view: ViewRect) => pushPresence({ view }), [pushPresence]);
+  // Seleksi/halaman berubah tanpa gerak kursor tetap disiarkan.
   useEffect(() => {
-    if (room.joined) publishPresence(presenceRef.current.cursor);
-  }, [selection, room.joined, publishPresence]);
+    if (room.joined) pushPresence({});
+  }, [selection, pageId, room.joined, pushPresence]);
   // Keluar viewer/lepas room: bersihkan kursor agar tidak tertinggal di peer lain.
   useEffect(() => {
     if (!room.joined) return;
@@ -903,6 +924,63 @@ export function Viewer({ slug }: { slug: string }) {
       void api.sendRoomPresence(slug, { cursor: null, selection: [] }).catch(() => {});
     };
   }, [slug, room.joined]);
+
+  // Cursor chat: teks live selama diketik; sesudah Enter pesan bertahan CHAT_LINGER_MS lalu hilang.
+  const chatTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const onCursorChat = useCallback(
+    (text: string | null, done?: boolean) => {
+      clearTimeout(chatTimer.current);
+      pushPresence({ chat: text ?? undefined });
+      if (done && text) chatTimer.current = setTimeout(() => pushPresence({ chat: undefined }), CHAT_LINGER_MS);
+    },
+    [pushPresence],
+  );
+  useEffect(() => () => clearTimeout(chatTimer.current), []);
+
+  // Spotlight: kita meminta semua peer mengikuti layar kita (presence `spotlight`). Lepas room → mati.
+  const [spotlighting, setSpotlighting] = useState(false);
+  useEffect(() => {
+    if (!room.joined) setSpotlighting(false);
+  }, [room.joined]);
+  useEffect(() => {
+    if (room.joined) pushPresence({ spotlight: spotlighting });
+  }, [spotlighting, room.joined, pushPresence]);
+
+  // Follow peer (klik chip) atau Spotlight dari peer lain: kamera membingkai area yang dilihat peer itu.
+  // Kamera digerakkan sendiri → berhenti; spotlight yang dihentikan tidak menarik lagi sampai peer itu mematikannya.
+  const [following, setFollowing] = useState<{ peerId: string; spotlight: boolean } | undefined>(undefined);
+  const dismissedSpot = useRef<string | undefined>(undefined);
+  const spot = room.joined && !spotlighting ? spotlightPeer(roomPeers.map((p) => p.peerId), room.presence, room.self) : undefined;
+  useEffect(() => {
+    if (!spot) {
+      dismissedSpot.current = undefined;
+      setFollowing((f) => (f?.spotlight ? undefined : f));
+      return;
+    }
+    if (dismissedSpot.current !== spot) setFollowing({ peerId: spot, spotlight: true });
+  }, [spot]);
+  // Peer yang diikuti keluar room, atau kita sendiri mulai spotlight → berhenti mengikuti.
+  useEffect(() => {
+    if (following && (spotlighting || !roomPeers.some((p) => p.peerId === following.peerId))) setFollowing(undefined);
+  }, [following, roomPeers, spotlighting]);
+  const followingRef = useRef(following);
+  followingRef.current = following;
+  const stopFollowing = useCallback(() => {
+    const f = followingRef.current;
+    if (!f) return;
+    if (f.spotlight) dismissedSpot.current = f.peerId;
+    setFollowing(undefined);
+  }, []);
+  const followedPeer = following ? roomPeers.find((p) => p.peerId === following.peerId) : undefined;
+  const followed = following ? peerPresence.get(following.peerId) : undefined;
+  // Peer pindah halaman → kita ikut (bila halaman itu ada di dokumen kita).
+  const followPage = followed?.page;
+  useEffect(() => {
+    if (followPage && followPage !== pageRef.current && current?.pages.some((p) => p.id === followPage)) setPageId(followPage);
+  }, [followPage, current]);
+  const fv = followed && onPage(followed, pageId) ? followed.view : undefined;
+  const followView = useMemo(() => (fv ? { x: fv.x, y: fv.y, w: fv.w, h: fv.h } : undefined), [fv?.x, fv?.y, fv?.w, fv?.h]);
+
   // Execute pertama sesi (board belum diketahui): label Generating tingkat dokumen (spec-progressive-live-build).
   const pending = useMemo(() => pendingAgents(views, index), [views, index]);
   // Rencana fade-in node baru dari execute agen (spec-canvas-agent-effects); Canvas menyaring yang lama.
@@ -2565,6 +2643,40 @@ export function Viewer({ slug }: { slug: string }) {
     setSheet(sheetForTab);
   };
 
+  // Chip peer room (collab story 5): klik = Follow; tombol Spotlight di ujung. Topbar (mobile) dan pojok canvas (desktop).
+  const peerChips =
+    roomPeers.length > 0 ? (
+          <div className="viewer-peer-chips canvas-overlay-ui" title={room.connected ? 'Room peers' : 'Reconnecting to room…'}>
+            {roomPeers.slice(0, PEER_CHIPS_MAX).map((p) => {
+              const on = following?.peerId === p.peerId;
+              return (
+                <button
+                  type="button"
+                  key={p.peerId}
+                  className={`peer-chip ${p.kind} ${p.color}${room.connected ? '' : ' offline'}${on ? ' following' : ''}`}
+                  title={on ? `Stop following ${p.name}` : `Follow ${p.name}`}
+                  aria-label={on ? `Stop following ${p.name}` : `Follow ${p.name}`}
+                  aria-pressed={on}
+                  onClick={() => (on ? stopFollowing() : setFollowing({ peerId: p.peerId, spotlight: false }))}
+                >
+                  {peerInitials(p.name)}
+                </button>
+              );
+            })}
+            {roomPeers.length > PEER_CHIPS_MAX && <span className="peer-chip more">+{roomPeers.length - PEER_CHIPS_MAX}</span>}
+            <button
+              type="button"
+              className={`peer-spotlight${spotlighting ? ' on' : ''}`}
+              aria-pressed={spotlighting}
+              title={spotlighting ? 'Stop spotlight' : 'Spotlight me: ask everyone to follow your view'}
+              onClick={() => setSpotlighting((v) => !v)}
+            >
+              <Icon name="radio" size={14} />
+              {spotlighting && <span>Spotlighting</span>}
+            </button>
+          </div>
+    ) : null;
+
   return (
     <div ref={viewerRef} className={`viewer sheet-${sheet}${layersOpen ? ' layers-open' : ''}${sidebars.className}`}>
       <header className="viewer-topbar">
@@ -2576,16 +2688,7 @@ export function Viewer({ slug }: { slug: string }) {
           <span className="viewer-topbar-page">{previewDoc ? `Previewing rev ${d.rev}` : page?.name}</span>
         </button>
         {/* Chip peer room (collab story 5): bulat = manusia, kotak = agen; maks. 3 lalu "+N". */}
-        {roomPeers.length > 0 && (
-          <div className="viewer-peer-chips" title={room.connected ? 'Room peers' : 'Reconnecting to room…'}>
-            {roomPeers.slice(0, PEER_CHIPS_MAX).map((p) => (
-              <span key={p.peerId} className={`peer-chip ${p.kind} ${p.color}${room.connected ? '' : ' offline'}`} title={`${p.name} (${p.kind})`}>
-                {peerInitials(p.name)}
-              </span>
-            ))}
-            {roomPeers.length > PEER_CHIPS_MAX && <span className="peer-chip more">+{roomPeers.length - PEER_CHIPS_MAX}</span>}
-          </div>
-        )}
+        {peerChips}
         <button type="button" className={`viewer-topbar-btn${tab === 'history' ? ' active' : ''}`} aria-label="History" title="History" onClick={() => openTab('history')}>
           <Icon name="history" size={18} />
         </button>
@@ -2781,6 +2884,10 @@ export function Viewer({ slug }: { slug: string }) {
         working={working}
         peers={roomPeers.length > 0 && !cursorsHidden ? canvasPeers : undefined}
         onCursor={room.joined ? publishPresence : undefined}
+        onView={room.joined ? publishView : undefined}
+        followView={followView}
+        onUserCamera={following ? stopFollowing : undefined}
+        onChat={room.joined && roomPeers.length > 0 ? onCursorChat : undefined}
         pending={pending}
         fades={fades}
         fadeEpoch={fadeEpoch}
@@ -2797,6 +2904,7 @@ export function Viewer({ slug }: { slug: string }) {
         onPathEdit={setPathEdit}
         shareBadge={shareBadge}
         leadingActions={<SidebarToggle side="right" collapsed={sidebars.collapsed.right} onToggle={() => toggleSidebar('right')} />}
+        actions={peerChips}
         canUndo={editable && undoDepth.undo > 0}
         canRedo={editable && undoDepth.redo > 0}
         onUndo={undo}
@@ -2831,6 +2939,18 @@ export function Viewer({ slug }: { slug: string }) {
                 <span>{rollback.text}</span>
               </div>
             )}
+            {followedPeer && !preview && (
+              <div className={`peer-follow-frame ${followedPeer.color}`} aria-hidden="true" />
+            )}
+            {followedPeer && !preview && (
+              <div className={`peer-follow-pill canvas-overlay-ui ${followedPeer.color}`} role="status">
+                <span>{following?.spotlight ? `${followedPeer.name} is spotlighting` : `Following ${followedPeer.name}`}</span>
+                <button type="button" onClick={stopFollowing}>
+                  {following?.spotlight ? 'Stop following' : 'Stop'}
+                </button>
+              </div>
+            )}
+            {spotlighting && !preview && <div className="peer-follow-frame self" aria-hidden="true" />}
             {hasLive && !preview && (
               <button type="button" className={`follow-chip canvas-overlay-ui${follow ? ' on' : ''}`} aria-pressed={follow} onClick={() => setFollow(!follow)}>
                 <Icon name="crosshair" size={14} />

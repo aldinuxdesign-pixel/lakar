@@ -1,0 +1,83 @@
+// Logika murni presence ala Figma di room `@lakar/sync`: sanitasi payload presence peer (datang dari jaringan,
+// tidak dipercaya), kamera untuk mengikuti viewport peer (Follow), deteksi peer yang sedang Spotlight, dan
+// pemfilteran kursor/seleksi peer ke halaman yang sedang dilihat.
+
+/** Kotak di koordinat dokumen (x, y kiri-atas). */
+export type ViewRect = { x: number; y: number; w: number; h: number };
+
+/**
+ * Payload presence yang disiarkan viewer. Semua field opsional — klien lama hanya mengirim cursor+selection,
+ * agen MCP bisa mengirim bentuk lain.
+ */
+export type PeerPresence = {
+  cursor?: { x: number; y: number } | null;
+  selection?: string[];
+  /** Halaman yang sedang dilihat peer (id page). */
+  page?: string;
+  /** Area dokumen yang tampil di layar peer (untuk Follow). */
+  view?: ViewRect;
+  /** Teks cursor chat yang sedang diketik/ditampilkan peer. */
+  chat?: string;
+  /** Peer meminta semua orang mengikuti layarnya. */
+  spotlight?: boolean;
+};
+
+/** Batas ukuran field presence supaya peer nakal tidak bisa membanjiri UI. */
+export const CHAT_MAX = 140;
+export const PRESENCE_SELECTION_MAX = 200;
+const ID_MAX = 200;
+
+const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+
+/** Bersihkan presence mentah peer: field berbentuk salah dibuang, string/array dipotong ke batas. */
+export function parsePresence(raw: unknown): PeerPresence {
+  if (!isObj(raw)) return {};
+  const out: PeerPresence = {};
+  const c = raw.cursor;
+  if (c === null) out.cursor = null;
+  else if (isObj(c) && finite(c.x) && finite(c.y)) out.cursor = { x: c.x, y: c.y };
+  if (Array.isArray(raw.selection)) {
+    out.selection = raw.selection.filter((id): id is string => typeof id === 'string' && id.length > 0 && id.length <= ID_MAX).slice(0, PRESENCE_SELECTION_MAX);
+  }
+  if (typeof raw.page === 'string' && raw.page.length > 0 && raw.page.length <= ID_MAX) out.page = raw.page;
+  const v = raw.view;
+  if (isObj(v) && finite(v.x) && finite(v.y) && finite(v.w) && finite(v.h) && v.w > 0 && v.h > 0) out.view = { x: v.x, y: v.y, w: v.w, h: v.h };
+  if (typeof raw.chat === 'string') {
+    const t = raw.chat.slice(0, CHAT_MAX);
+    if (t.trim()) out.chat = t;
+  }
+  if (raw.spotlight === true) out.spotlight = true;
+  return out;
+}
+
+/** Presence peer berlaku di halaman `page`? Peer tanpa info halaman (klien lama) dianggap di halaman yang sama. */
+export const onPage = (p: PeerPresence, page: string | undefined): boolean => p.page === undefined || page === undefined || p.page === page;
+
+/** Area dokumen yang tampil untuk kamera `cam` di viewport `w×h` piksel. */
+export function viewOf(cam: { x: number; y: number; z: number }, w: number, h: number): ViewRect {
+  return { x: (0 - cam.x) / cam.z, y: (0 - cam.y) / cam.z, w: w / cam.z, h: h / cam.z };
+}
+
+/**
+ * Kamera yang memperlihatkan seluruh `view` peer di viewport kita (`w×h`) dengan pusat sama — viewport beda rasio
+ * tetap menampilkan semua yang dilihat peer (letterbox), zoom dijepit ke rentang canvas.
+ */
+export function followCam(view: ViewRect, w: number, h: number, clamp: (z: number) => number): { x: number; y: number; z: number } {
+  const z = clamp(Math.min(w / view.w, h / view.h));
+  const cx = view.x + view.w / 2;
+  const cy = view.y + view.h / 2;
+  return { z, x: w / 2 - cx * z, y: h / 2 - cy * z };
+}
+
+/** Kamera hampir sama (hindari render ulang tiap pesan presence yang tidak menggeser apa pun). */
+export const sameCam = (a: { x: number; y: number; z: number }, b: { x: number; y: number; z: number }): boolean =>
+  Math.abs(a.x - b.x) < 0.5 && Math.abs(a.y - b.y) < 0.5 && Math.abs(a.z - b.z) < 1e-4;
+
+/**
+ * Peer yang sedang Spotlight (selain diri sendiri). Beberapa sekaligus → yang paling awal di daftar peer
+ * (urutan join) menang, supaya semua klien sepakat tanpa koordinasi.
+ */
+export function spotlightPeer(peerIds: readonly string[], presence: Readonly<Record<string, unknown>>, self: string | undefined): string | undefined {
+  return peerIds.find((id) => id !== self && parsePresence(presence[id]).spotlight === true);
+}

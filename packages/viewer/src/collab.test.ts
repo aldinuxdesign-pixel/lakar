@@ -1,0 +1,75 @@
+import { describe, expect, it } from 'vitest';
+import { CHAT_MAX, followCam, onPage, parsePresence, PRESENCE_SELECTION_MAX, sameCam, spotlightPeer, viewOf } from './collab.js';
+
+const clamp = (z: number) => Math.min(8, Math.max(0.05, z));
+
+describe('parsePresence', () => {
+  it('keeps well-formed fields', () => {
+    expect(parsePresence({ cursor: { x: 1, y: 2 }, selection: ['a'], page: 'p1', view: { x: 0, y: 0, w: 10, h: 5 }, chat: 'hi', spotlight: true })).toEqual({
+      cursor: { x: 1, y: 2 },
+      selection: ['a'],
+      page: 'p1',
+      view: { x: 0, y: 0, w: 10, h: 5 },
+      chat: 'hi',
+      spotlight: true,
+    });
+  });
+
+  it('drops malformed fields from untrusted peers', () => {
+    expect(parsePresence(null)).toEqual({});
+    expect(parsePresence([1])).toEqual({});
+    expect(parsePresence({ cursor: { x: 'a', y: 2 }, selection: 'a', page: 3, view: { x: 0, y: 0, w: 0, h: 5 }, chat: '   ', spotlight: 'yes' })).toEqual({});
+    expect(parsePresence({ cursor: { x: Infinity, y: 0 } })).toEqual({});
+  });
+
+  it('keeps an explicit null cursor', () => {
+    expect(parsePresence({ cursor: null })).toEqual({ cursor: null });
+  });
+
+  it('caps chat and selection sizes', () => {
+    const p = parsePresence({ chat: 'x'.repeat(500), selection: [...Array(500).keys()].map((i) => `n${i}`).concat([5 as unknown as string, '']) });
+    expect(p.chat).toHaveLength(CHAT_MAX);
+    expect(p.selection).toHaveLength(PRESENCE_SELECTION_MAX);
+  });
+});
+
+describe('onPage', () => {
+  it('treats peers without page info as on the same page', () => {
+    expect(onPage({}, 'p1')).toBe(true);
+    expect(onPage({ page: 'p1' }, 'p1')).toBe(true);
+    expect(onPage({ page: 'p2' }, 'p1')).toBe(false);
+  });
+});
+
+describe('follow camera', () => {
+  it('viewOf inverts the camera', () => {
+    expect(viewOf({ x: -100, y: -50, z: 2 }, 800, 600)).toEqual({ x: 50, y: 25, w: 400, h: 300 });
+  });
+
+  it('followCam shows the whole peer view centred', () => {
+    const cam = followCam({ x: 50, y: 25, w: 400, h: 300 }, 800, 600, clamp);
+    expect(cam).toEqual({ z: 2, x: -100, y: -50 });
+    // Viewport kita lebih lebar: zoom mengikuti tinggi, pusat tetap.
+    const wide = followCam({ x: 0, y: 0, w: 100, h: 100 }, 400, 200, clamp);
+    expect(wide.z).toBe(2);
+    expect(viewOf(wide, 400, 200)).toEqual({ x: -50, y: 0, w: 200, h: 100 });
+  });
+
+  it('followCam clamps zoom', () => {
+    expect(followCam({ x: 0, y: 0, w: 1, h: 1 }, 800, 600, clamp).z).toBe(8);
+  });
+
+  it('sameCam ignores sub-pixel jitter', () => {
+    expect(sameCam({ x: 0, y: 0, z: 1 }, { x: 0.2, y: -0.3, z: 1 })).toBe(true);
+    expect(sameCam({ x: 0, y: 0, z: 1 }, { x: 2, y: 0, z: 1 })).toBe(false);
+  });
+});
+
+describe('spotlightPeer', () => {
+  it('picks the earliest spotlighting peer other than self', () => {
+    const presence = { a: { spotlight: true }, b: { spotlight: true }, c: {} };
+    expect(spotlightPeer(['c', 'b', 'a'], presence, undefined)).toBe('b');
+    expect(spotlightPeer(['b', 'a'], presence, 'b')).toBe('a');
+    expect(spotlightPeer(['c'], presence, undefined)).toBeUndefined();
+  });
+});
