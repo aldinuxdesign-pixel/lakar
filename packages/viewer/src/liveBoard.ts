@@ -108,8 +108,11 @@ export async function ensureFaces(d: Document, list: readonly FontFaceSource[], 
   clearTimeout(timer);
 }
 
-/** Gaya shadow root: lepas dari CSS aplikasi, setara halaman render daemon (`margin:0`, gaya UA). */
-const SHADOW_CSS = ':host{all:initial;display:block;contain:layout paint}.root{position:relative}';
+/**
+ * Gaya shadow root: lepas dari CSS aplikasi, setara halaman render daemon (`margin:0`, gaya UA). Board meng-clip
+ * (`contain: paint`); node bebas (host `.free`) tidak — node yang diputar/berbayangan melewati kotak host-nya.
+ */
+const SHADOW_CSS = ':host{all:initial;display:block;contain:layout paint}:host(.free){contain:layout}.root{position:relative}';
 
 /**
  * Mount board `boardId` dari dokumen ter-resolve ke shadow root `host` (dibuat sekali, open). Isi lama diganti.
