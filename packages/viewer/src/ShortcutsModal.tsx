@@ -27,6 +27,7 @@ const GROUPS: { title: string; rows: readonly [string, string][] }[] = [
   {
     title: 'Selection',
     rows: [
+      [`${M}/`, 'Quick actions'],
       [`${M}A`, 'Select all'],
       [`${M}${S}A`, 'Select inverse'],
       [`${M}${A}A`, 'Select matching layers'],
