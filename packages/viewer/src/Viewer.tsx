@@ -123,7 +123,9 @@ import { importedTokensLabel } from './cssImport';
 import { GridTrackOverlay } from './GridTracks';
 import { effectiveMode } from './themeModel';
 import { parentLayoutOf, type DesignTarget } from './designModel';
-import { measureLiveSize } from './liveGeometry';
+import { liveElement, measureLiveSize } from './liveGeometry';
+import { copyText } from './Connections';
+import { tidyCss } from './copyCss';
 import { agentPresence, fadePlans, followRect, layerMarks, pendingAgents, type LayerMarkInfo } from './presence';
 import { nextWorkingExpiry, workingMarks } from './agentWorking';
 import { sheetForTab, type SheetState } from './sheet';
@@ -1576,6 +1578,43 @@ export function Viewer({ slug }: { slug: string }) {
     },
     [slug],
   );
+  /**
+   * Copy as SVG / CSS (paritas Figma "Copy as"): SVG dari route export-download (satu baris svg, node di board-nya);
+   * CSS = deklarasi inline elemen live node (render menulis semua gaya node sebagai style inline).
+   */
+  const copyAs = useCallback(
+    (kind: 'svg' | 'css', ids: string[]) => {
+      const scene = sceneRef.current?.() ?? [];
+      const gi = indexGeo(scene);
+      const members = topMost(gi, ids);
+      if (members.length !== 1) return;
+      const node = members[0]!;
+      let root = node;
+      while (root.parentId) {
+        const parent = gi.get(root.parentId);
+        if (!parent) break;
+        root = parent;
+      }
+      const run = async () => {
+        try {
+          if (kind === 'svg') {
+            const { blob } = await api.exportDownload(slug, { boardId: root.id, ...(node.id === root.id ? {} : { nodeId: node.id }), exports: [{ scale: 1, format: 'svg', suffix: '' }] });
+            await copyText(await blob.text());
+          } else {
+            const host = document.querySelector<HTMLElement>(`[data-live-board="${CSS.escape(root.id)}"]`);
+            const el = host && liveElement(host, node.id);
+            if (!el) throw new Error('Layer is not on screen');
+            await copyText(tidyCss(node.name, el.style.cssText));
+          }
+          setToastState({ message: `Copied as ${kind.toUpperCase()}`, kind: 'info' });
+        } catch (e) {
+          setToastState({ message: `Couldn't copy as ${kind.toUpperCase()}: ${errorText(e)}`, kind: 'error', action: { label: 'Try again', run: () => void run() } });
+        }
+      };
+      void run();
+    },
+    [slug],
+  );
   /** Clipboard internal saat navigator.clipboard menolak tulis (fokus/izin) — dipakai event paste sebagai cadangan. */
   const internalClip = useRef<string | undefined>(undefined);
   /**
@@ -2271,6 +2310,8 @@ export function Viewer({ slug }: { slug: string }) {
   /** Pohon Layers dari dokumen ter-resolve (isi instance bisa dibuka); resolve gagal → board tersimpan. */
   const treeBoards = ((resolvedShown?.pages.find((p) => p.id === page?.id)?.children ?? page?.children ?? []) as unknown as TreeNode[]);
   /** Pilih halaman dari Pages: seleksi di halaman lain dilepas (Inspect tidak menampilkan node yang tidak terlihat). */
+  /** Copy as SVG: route ekspor SVG daemon hanya menerima path, frame, dan board tersimpan. */
+  const svgCopyable = (id: string) => !id.includes('/') && ['path', 'frame', 'board'].includes(index.get(id)?.type ?? '');
   /** Item Quick actions (⌘/): aksi edit (status dari seleksi saat ini), clipboard, seleksi, tampilan, halaman, layer. */
   const quickItems = (): QuickItem[] => {
     const scene = sceneRef.current?.() ?? [];
@@ -2279,6 +2320,8 @@ export function Viewer({ slug }: { slug: string }) {
     const MOD = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl+';
     out.push(
       { id: 'c:copy', label: 'Copy', group: 'Clipboard', hint: `${MOD}C`, disabled: !selection.length, run: () => copySelection(false) },
+      { id: 'c:svg', label: 'Copy as SVG', group: 'Clipboard', disabled: selection.length !== 1 || !svgCopyable(selection[0]!), run: () => copyAs('svg', selection) },
+      { id: 'c:css', label: 'Copy as CSS', group: 'Clipboard', disabled: selection.length !== 1, run: () => copyAs('css', selection) },
       { id: 'c:paste', label: 'Paste', group: 'Clipboard', hint: `${MOD}V`, disabled: !editable || !!preview, run: () => void pasteFromMenu() },
       { id: 's:all', label: 'Select all', group: 'Selection', hint: `${MOD}A`, run: () => setSelection(selectAllIds(sceneRef.current?.() ?? [], selectionRef.current)) },
       { id: 's:inverse', label: 'Select inverse', group: 'Selection', disabled: !selection.length, run: () => setSelection(selectInverseIds(sceneRef.current?.() ?? [], selectionRef.current)) },
@@ -2839,7 +2882,16 @@ export function Viewer({ slug }: { slug: string }) {
           enabled={editable ? actionState(sceneRef.current?.() ?? [], editMenu.ids) : NO_ACTIONS}
           onAction={(a) => runAction(a, editMenu.ids)}
           onClose={() => setEditMenu(undefined)}
-          clipboard={preview ? undefined : { copy: editMenu.ids.length ? () => copySelection(false) : null, paste: editable ? () => void pasteFromMenu() : null }}
+          clipboard={
+            preview
+              ? undefined
+              : {
+                  copy: editMenu.ids.length ? () => copySelection(false) : null,
+                  paste: editable ? () => void pasteFromMenu() : null,
+                  copySvg: editMenu.ids.length === 1 && svgCopyable(editMenu.ids[0]!) ? () => copyAs('svg', editMenu.ids) : null,
+                  copyCss: editMenu.ids.length === 1 ? () => copyAs('css', editMenu.ids) : null,
+                }
+          }
           onExportCode={preview ? undefined : editMenu.ids.length === 1 ? () => editMenu.ids[0] !== undefined && openCodeExport(editMenu.ids[0]) : null}
           onSection={
             preview || !editable || !editMenu.ids.some((id) => realBoards.some((b) => b.id === id))
