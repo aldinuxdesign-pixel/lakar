@@ -29,6 +29,8 @@ const GROUPS: { title: string; rows: readonly [string, string][] }[] = [
     rows: [
       [`${M}A`, 'Select all'],
       [`${M}${S}A`, 'Select inverse'],
+      [`${M}${A}A`, 'Select matching layers'],
+      [`N / ${S}N`, 'Next / previous frame'],
       ['Esc', 'Deselect'],
       ['Enter', 'Enter group / edit text'],
       [`${S}Enter or \\`, 'Select parent'],

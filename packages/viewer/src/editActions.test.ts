@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Box, GeoNode } from './gesture.js';
-import { actionState, enterChildId, nudgeNodes, nudgeOps, normalizeEditedText, parentIdOf, planAction, resizeOps, rotateOps, selectAllIds, selectInverseIds, selectionAfter, shortcutAction, siblingIdOf, swapFillOps, textEditPlan, textStyleOps, topMost, viewShortcut } from './editActions.js';
+import { actionState, enterChildId, nudgeNodes, nudgeOps, normalizeEditedText, parentIdOf, planAction, resizeOps, rotateOps, selectAllIds, selectInverseIds, selectSimilarIds, selectionAfter, shortcutAction, siblingIdOf, swapFillOps, textEditPlan, textStyleOps, topMost, viewShortcut } from './editActions.js';
 import { hitPath, indexGeo, marqueeSelect } from './gesture.js';
 
 const node = (id: string, box: Box, opts: Partial<GeoNode> = {}): GeoNode => ({
@@ -837,5 +837,17 @@ describe('status layer (hide/lock/flip, v20)', () => {
     expect(hitPath(s, { x: 130, y: 140 }).map((n) => n.id)).toEqual(['B1']);
     s[0]!.children[1]!.hidden = true;
     expect(marqueeSelect(s[0]!.children, { x: 110, y: 120, w: 200, h: 60 })).not.toContain('C');
+  });
+});
+
+describe('select matching layers (⌥⌘A)', () => {
+  it('memilih node bertanda tangan sama, melewati yang terkunci/tersembunyi dan board', () => {
+    const s = scene();
+    const sig = (id: string) => (id === 'B1' || id === 'B2' ? 'board' : id === 'A' || id === 'C' || id === 'F1' ? 'red-rect' : 'other');
+    expect(selectSimilarIds(s, ['A'], sig).sort()).toEqual(['A', 'C', 'F1']);
+    s[0]!.children[1]!.locked = true;
+    expect(selectSimilarIds(s, ['A'], sig).sort()).toEqual(['A', 'F1']);
+    expect(selectSimilarIds(s, ['B1'], sig)).toEqual(['B1', 'B2']);
+    expect(shortcutAction({ key: 'a', code: 'KeyA', ctrlKey: false, metaKey: true, altKey: true, shiftKey: false })).toEqual({ selectSimilar: true });
   });
 });

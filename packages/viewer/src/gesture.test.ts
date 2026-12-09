@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  normAngle,
+  rotateDelta,
   boxFrom,
   committedBox,
   dropContainer,
@@ -528,5 +530,17 @@ describe('Alt+drag duplikat dengan rencana drop (anak auto layout/frame/grup)', 
       },
     ]);
     expect(duplicateOps(a, db, { kind: 'none' }, p)).toEqual([{ op: 'duplicate', id: 'A', ref: 'dup0' }]);
+  });
+});
+describe('rotateDelta / normAngle (putar di sudut, Figma)', () => {
+  it('Δ dari sudut awal, dinormalisasi; Shift membulatkan total ke 15°', () => {
+    expect(normAngle(190)).toBe(-170);
+    expect(normAngle(-180)).toBe(180);
+    const c = { x: 0, y: 0 };
+    expect(rotateDelta(c, 0, { x: 0, y: 10 }, 0, false)).toBe(90);
+    expect(rotateDelta(c, 0, { x: 10, y: 2 }, 0, false)).toBeCloseTo(11.31, 2);
+    expect(rotateDelta(c, 0, { x: 10, y: 2 }, 0, true)).toBe(15);
+    // Rotasi tersimpan 10°: total dibulatkan (10 + 11.31 → 15), jadi Δ = 5.
+    expect(rotateDelta(c, 0, { x: 10, y: 2 }, 10, true)).toBe(5);
   });
 });

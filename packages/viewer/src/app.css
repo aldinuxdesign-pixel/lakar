@@ -13570,3 +13570,27 @@ button.panel-tab:hover {
 .layer-row.is-hidden > .type-icon {
   opacity: 0.45;
 }
+/* Zona putar di luar sudut seleksi (paritas Figma): 14px, menempel ke sudut di sisi luar; kursor panah melengkung. */
+.selection .rotate-zone {
+  position: absolute;
+  width: 14px;
+  height: 14px;
+  pointer-events: auto;
+  cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'%3E%3Cpath d='M6 15a8 8 0 0 1 9-9' fill='none' stroke='white' stroke-width='4' stroke-linecap='round'/%3E%3Cpath d='M6 15a8 8 0 0 1 9-9' fill='none' stroke='black' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M13 3l3 3-3 3M3 13l3 3 3-3' fill='none' stroke='black' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") 12 12, alias;
+}
+.selection .rotate-zone.nw {
+  left: -16px;
+  top: -16px;
+}
+.selection .rotate-zone.ne {
+  left: calc(100% + 2px);
+  top: -16px;
+}
+.selection .rotate-zone.se {
+  left: calc(100% + 2px);
+  top: calc(100% + 2px);
+}
+.selection .rotate-zone.sw {
+  left: -16px;
+  top: calc(100% + 2px);
+}

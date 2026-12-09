@@ -33,7 +33,26 @@ export type GeoNode = {
   locked?: boolean | undefined;
   flipX?: boolean | undefined;
   flipY?: boolean | undefined;
+  /** Rotasi tersimpan (derajat) — titik awal gestur putar di sudut seleksi. */
+  rotation?: number | undefined;
 };
+
+/** Normalisasi sudut ke (-180, 180]. */
+export const normAngle = (deg: number): number => {
+  const a = (((deg + 180) % 360) + 360) % 360 - 180;
+  return a === -180 ? 180 : a;
+};
+
+/**
+ * Sudut putar gestur (Figma: kursor di luar sudut seleksi): Δ dari sudut awal `a0` ke titik `p` mengelilingi `c`.
+ * Shift = total rotasi (`base` + Δ) dibulatkan ke kelipatan 15°. Hasil Δ dibulatkan 0.01°.
+ */
+export function rotateDelta(c: Point, a0: number, p: Point, base: number, snap: boolean): number {
+  const a = (Math.atan2(p.y - c.y, p.x - c.x) * 180) / Math.PI;
+  let d = normAngle(a - a0);
+  if (snap) d = Math.round((base + d) / 15) * 15 - base;
+  return Math.round(d * 100) / 100;
+}
 
 /** Tidak bisa dipilih di kanvas (Figma): tersembunyi atau terkunci — beserta turunannya. */
 export const isUnpickable = (n: GeoNode): boolean => n.hidden === true || n.locked === true;
