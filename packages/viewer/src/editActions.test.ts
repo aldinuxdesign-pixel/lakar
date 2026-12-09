@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Box, GeoNode } from './gesture.js';
-import { actionState, enterChildId, nudgeNodes, nudgeOps, normalizeEditedText, parentIdOf, planAction, resizeOps, rotateOps, selectAllIds, selectInverseIds, selectSimilarIds, selectionAfter, shortcutAction, siblingIdOf, swapFillOps, textEditPlan, textStyleOps, topMost, viewShortcut } from './editActions.js';
+import { actionState, enterChildId, planTidyUp, nudgeNodes, nudgeOps, normalizeEditedText, parentIdOf, planAction, resizeOps, rotateOps, selectAllIds, selectInverseIds, selectSimilarIds, selectionAfter, shortcutAction, siblingIdOf, swapFillOps, textEditPlan, textStyleOps, topMost, viewShortcut } from './editActions.js';
 import { hitPath, indexGeo, marqueeSelect } from './gesture.js';
 
 const node = (id: string, box: Box, opts: Partial<GeoNode> = {}): GeoNode => ({
@@ -849,5 +849,41 @@ describe('select matching layers (⌥⌘A)', () => {
     expect(selectSimilarIds(s, ['A'], sig).sort()).toEqual(['A', 'F1']);
     expect(selectSimilarIds(s, ['B1'], sig)).toEqual(['B1', 'B2']);
     expect(shortcutAction({ key: 'a', code: 'KeyA', ctrlKey: false, metaKey: true, altKey: true, shiftKey: false })).toEqual({ selectSimilar: true });
+  });
+});
+
+describe('tidy up (⌃⌥T)', () => {
+  const abs = (id: string, x: number, y: number, w = 20, h = 20) => node(id, { x, y, w, h }, { absolute: true, x, y, parentId: 'P' });
+  it('satu baris: celah rata-rata, puncak disejajarkan', () => {
+    const idx = indexGeo([abs('a', 0, 0), abs('b', 30, 4), abs('c', 80, -2)]);
+    // celah 10 dan 30 → 20; baris mulai y = -2 (puncak teratas); c sudah di tempatnya.
+    expect(planTidyUp(idx, ['a', 'b', 'c'])).toMatchObject({
+      ops: [
+        { id: 'a', patch: { y: -2 } },
+        { id: 'b', patch: { x: 40, y: -2 } },
+      ],
+      label: 'Tidy up 3 layers',
+    });
+  });
+  it('dua baris jadi grid berkolom sejajar; parent berbeda → tidak berlaku', () => {
+    const idx = indexGeo([abs('a', 0, 0), abs('b', 25, 0), abs('c', 2, 40), abs('d', 30, 38)]);
+    const plan = planTidyUp(idx, ['a', 'b', 'c', 'd']);
+    expect(plan && 'ops' in plan ? plan.ops : []).toEqual([
+      // celah sebaris 5 dan 8 → 7 (dibulatkan); celah antar-baris 18.
+      { op: 'update', id: 'b', patch: { x: 27 } },
+      { op: 'update', id: 'c', patch: { x: 0, y: 38 } },
+      { op: 'update', id: 'd', patch: { x: 27 } },
+    ]);
+    expect(planTidyUp(indexGeo([abs('a', 0, 0), { ...abs('b', 40, 0), parentId: 'Q' }]), ['a', 'b'])).toBeUndefined();
+    expect(shortcutAction({ key: 't', code: 'KeyT', ctrlKey: true, metaKey: false, altKey: true, shiftKey: false })).toEqual({ action: 'tidy-up' });
+  });
+});
+
+describe('section baru (⇧S)', () => {
+  it('nama unik dan shortcut', async () => {
+    const { nextSectionName } = await import('./editActions.js');
+    expect(nextSectionName([])).toBe('Section');
+    expect(nextSectionName(['Section', undefined, 'Section 2'])).toBe('Section 3');
+    expect(shortcutAction({ key: 'S', code: 'KeyS', ctrlKey: false, metaKey: false, altKey: false, shiftKey: true })).toEqual({ newSection: true });
   });
 });

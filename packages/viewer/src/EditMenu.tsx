@@ -38,6 +38,7 @@ export const ACTION_META: Record<EditAction, { label: string; icon: IconName; sh
   'distribute-v': { label: 'Distribute vertically', icon: 'distributeY', hint: alt('V', true) },
   'create-component': { label: 'Create component', icon: 'component', shortcut: IS_MAC ? '⌥⌘K' : 'Ctrl+Alt+K', component: true },
   detach: { label: 'Detach instance', icon: 'unlink', shortcut: IS_MAC ? '⌥⌘B' : 'Ctrl+Alt+B' },
+  'tidy-up': { label: 'Tidy up', icon: 'layoutGrid', shortcut: IS_MAC ? '⌃⌥T' : 'Ctrl+Alt+T' },
   hide: { label: 'Show/Hide', icon: 'eyeOff', shortcut: mod('H', true) },
   lock: { label: 'Lock/Unlock', icon: 'lock', shortcut: mod('L', true) },
   'flip-h': { label: 'Flip horizontal', icon: 'flipHorizontal', shortcut: '⇧H' },
@@ -75,6 +76,7 @@ const MAIN: Entry[] = [
   { action: 'back' },
   { submenu: 'align', separator: true },
   { submenu: 'distribute' },
+  { action: 'tidy-up', optional: true },
 ];
 const SUB: Record<'align' | 'distribute', { label: string; icon: IconName; items: { action: EditAction; separator?: boolean }[] }> = {
   align: {

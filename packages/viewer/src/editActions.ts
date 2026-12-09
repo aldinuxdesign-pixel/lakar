@@ -35,6 +35,7 @@ export type EditAction =
   | 'auto-layout'
   | 'unlayout'
   | 'fit-content'
+  | 'tidy-up'
   | LayerStateAction
   | AlignAction
   | DistributeAction
@@ -56,6 +57,7 @@ export const EDIT_ACTIONS: readonly EditAction[] = [
   'auto-layout',
   'unlayout',
   'fit-content',
+  'tidy-up',
   ...LAYER_STATE_ACTIONS,
   ...ALIGN_ACTIONS,
   ...DISTRIBUTE_ACTIONS,
@@ -393,6 +395,56 @@ function planDistribute(index: ReadonlyMap<string, GeoNode>, ids: readonly strin
   return { ops, label: named(h ? 'Distribute horizontally' : 'Distribute vertically', sorted) };
 }
 
+/**
+ * Tidy up (Figma ⌃⌥T): node absolut terpilih dalam satu parent disusun jadi grid rapi. Baris dideteksi dari urutan
+ * pusat-y (node masuk baris berjalan bila pusatnya di dalam rentang vertikal baris itu), kolom diurutkan x. Jarak
+ * horizontal = rata-rata celah antar-node sebaris (≥ 0, dibulatkan), jarak vertikal = rata-rata celah antar-baris;
+ * pojok kiri atas grid tetap di pojok kiri atas seleksi semula.
+ */
+export function planTidyUp(index: ReadonlyMap<string, GeoNode>, ids: readonly string[]): PlanResult {
+  const nodes = topMost(index, ids).filter((n) => n.absolute && !composite(n));
+  if (nodes.length < 2 || new Set(nodes.map((n) => n.parentId ?? '')).size > 1) return undefined;
+  const byY = [...nodes].sort((a, b) => a.box.y + a.box.h / 2 - (b.box.y + b.box.h / 2) || a.box.x - b.box.x);
+  const rows: GeoNode[][] = [];
+  let bottom = -Infinity;
+  for (const n of byY) {
+    const cy = n.box.y + n.box.h / 2;
+    const row = rows[rows.length - 1];
+    if (row && cy <= bottom) {
+      row.push(n);
+      bottom = Math.max(bottom, n.box.y + n.box.h);
+    } else {
+      rows.push([n]);
+      bottom = n.box.y + n.box.h;
+    }
+  }
+  for (const r of rows) r.sort((a, b) => a.box.x - b.box.x || a.id.localeCompare(b.id));
+  const gapsX = rows.flatMap((r) => r.slice(1).map((n, i) => n.box.x - (r[i]!.box.x + r[i]!.box.w)));
+  const rowTop = (r: readonly GeoNode[]) => Math.min(...r.map((n) => n.box.y));
+  const rowBottom = (r: readonly GeoNode[]) => Math.max(...r.map((n) => n.box.y + n.box.h));
+  const gapsY = rows.slice(1).map((r, i) => rowTop(r) - rowBottom(rows[i]!));
+  const avg = (xs: readonly number[]) => (xs.length ? Math.max(0, Math.round(xs.reduce((s, v) => s + v, 0) / xs.length)) : 0);
+  const gx = gapsX.length ? avg(gapsX) : 0;
+  const gy = gapsY.length ? avg(gapsY) : gx;
+  const left = Math.min(...nodes.map((n) => n.box.x));
+  // Kolom sejajar antar-baris: lebar kolom ke-i = node terlebar di kolom itu.
+  const cols = Math.max(...rows.map((r) => r.length));
+  const colW = Array.from({ length: cols }, (_, i) => Math.max(0, ...rows.map((r) => r[i]?.box.w ?? 0)));
+  const ops: DocOp[] = [];
+  let y = rowTop(rows[0]!);
+  for (const r of rows) {
+    let x = left;
+    r.forEach((n, i) => {
+      const op = shiftOp(n, x - n.box.x, y - n.box.y);
+      if (op) ops.push(op);
+      x += (rows.length > 1 ? colW[i]! : n.box.w) + gx;
+    });
+    y += Math.max(...r.map((n) => n.box.h)) + gy;
+  }
+  if (!ops.length) return undefined;
+  return { ops, label: named('Tidy up', nodes) };
+}
+
 /** Alamat komposit (isi instance, AD-12): hanya bisa di-update/reset, bukan dipindah/dihapus/diduplikat. */
 const composite = (n: GeoNode) => n.id.includes('/');
 /** Aksi yang memindah/menghapus/menyalin node tersimpan: nonaktif bila seleksi memuat alamat komposit. */
@@ -484,6 +536,8 @@ export function planAction(kind: EditAction, scene: readonly GeoNode[], ids: rea
     case 'distribute-h':
     case 'distribute-v':
       return planDistribute(index, ids, kind);
+    case 'tidy-up':
+      return planTidyUp(index, ids);
     case 'hide':
     case 'lock':
     case 'flip-h':
@@ -526,6 +580,7 @@ export function actionState(scene: readonly GeoNode[], ids: readonly string[]): 
   const create = planCreateComponent(scene, index, ids);
   out['create-component'] = create !== undefined && !('error' in create);
   out.detach = planDetach(index, ids) !== undefined;
+  out['tidy-up'] = planTidyUp(index, ids) !== undefined;
   // Show/Hide, Lock, Flip: semua node anak (board tidak punya status ini).
   const states = any && members.every((m) => m.type !== 'board');
   for (const a of LAYER_STATE_ACTIONS) out[a] = states;
@@ -577,6 +632,7 @@ export type ShortcutIntent =
   | { selectAll: true }
   | { selectInverse: true }
   | { selectSimilar: true }
+  | { newSection: true }
   | { enter: true }
   | { parent: true }
   | { sibling: 1 | -1 }
@@ -622,6 +678,8 @@ export function shortcutAction(e: ShortcutKey, { mac = IS_MAC }: { mac?: boolean
     if (e.shiftKey) return e.code === 'KeyK' ? { gotoMain: true } : e.code === 'KeyR' ? { action: 'fit-content' } : undefined;
     if (e.code === 'Comma' || e.code === 'Period') return { textStyle: `weight${e.code === 'Comma' ? '-' : '+'}` };
     if (e.key === 'Enter') return undefined;
+    // ⌃⌥T (Figma Tidy up; Windows Ctrl+Alt+T).
+    if (e.code === 'KeyT' && e.ctrlKey && !e.metaKey) return { action: 'tidy-up' };
     // ⌥⌘A / Ctrl+Alt+A (Figma "Select matching layers").
     if (e.code === 'KeyA') return { selectSimilar: true };
     return e.code === 'KeyK'
@@ -681,6 +739,8 @@ export function shortcutAction(e: ShortcutKey, { mac = IS_MAC }: { mac?: boolean
     if (e.code === 'KeyX') return { swapFill: true };
     if (e.code === 'KeyA') return { action: 'auto-layout' };
     if (e.code === 'KeyH') return { action: 'flip-h' };
+    // ⇧S (Figma Section): board terpilih dimasukkan ke section baru.
+    if (e.code === 'KeyS') return { newSection: true };
     if (e.code === 'KeyV') return { action: 'flip-v' };
     if (e.key === 'Enter') return { parent: true };
     const big = ARROWS[e.key];
@@ -738,6 +798,15 @@ export function viewShortcut(e: ShortcutKey): { view: ViewKey; tab?: number } | 
 export function selectInverseIds(scene: readonly GeoNode[], ids: readonly string[]): string[] {
   const sel = new Set(ids);
   return selectAllIds(scene, ids).filter((id) => !sel.has(id));
+}
+
+/** Nama section baru yang belum dipakai: "Section", lalu "Section 2", "Section 3", … */
+export function nextSectionName(existing: Iterable<string | undefined>): string {
+  const used = new Set([...existing].filter((x): x is string => typeof x === 'string'));
+  if (!used.has('Section')) return 'Section';
+  let i = 2;
+  while (used.has(`Section ${i}`)) i++;
+  return `Section ${i}`;
 }
 
 /**

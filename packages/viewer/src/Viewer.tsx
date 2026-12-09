@@ -65,6 +65,7 @@ import {
   selectAllIds,
   selectInverseIds,
   selectSimilarIds,
+  nextSectionName,
   selectionAfter,
   shortcutAction,
   siblingIdOf,
@@ -1980,6 +1981,19 @@ export function Viewer({ slug }: { slug: string }) {
       if ('selectInverse' in s) {
         e.preventDefault();
         setSelection(selectInverseIds(sceneRef.current?.() ?? [], selectionRef.current));
+        return;
+      }
+      if ('newSection' in s) {
+        e.preventDefault();
+        const d = docRef.current;
+        const pageBoards = (d?.pages.find((pg) => pg.id === pageIdRef.current) ?? d?.pages[0])?.children.filter((c) => c.type === 'board') ?? [];
+        const picked = pageBoards.filter((b) => selectionRef.current.includes(b.id));
+        if (!picked.length) {
+          setToast('Select boards to put them in a section.');
+          return;
+        }
+        const name = nextSectionName(pageBoards.map((b) => (b as { section?: string }).section));
+        void runPlan({ ops: picked.map((b) => ({ op: 'update' as const, id: b.id, patch: { section: name } })), label: `Move to section "${name}"` }, false);
         return;
       }
       if ('selectSimilar' in s) {
