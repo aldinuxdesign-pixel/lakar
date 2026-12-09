@@ -1,6 +1,6 @@
 // Op core breakpoint (spec-breakpoints): edit virtual menjadi override, reset, refusal struktural, guard base, undo.
 import { describe, expect, it } from 'vitest';
-import { LakarError, resolveDocument, SCHEMA_VERSION, zodToLakarError, LakarDocument, type LakarDocument as Doc } from '@lakar/schema';
+import { LakarError, resolveDocument, SCHEMA_VERSION, zodToLakarError, LakarDocument, type BoardNode, type LakarDocument as Doc } from '@lakar/schema';
 import { applyOps, beginTransaction, transact } from './index.js';
 
 type Raw = Record<string, unknown>;
@@ -95,7 +95,7 @@ const caught = (fn: () => unknown): LakarError => {
   }
   return expect.unreachable('op seharusnya melempar') as never;
 };
-const board = (doc: Doc, id: string) => doc.pages[0]!.children.find((b) => b.id === id)!;
+const board = (doc: Doc, id: string) => doc.pages[0]!.children.find((b) => b.id === id)! as BoardNode;
 const effective = (doc: Doc, boardId: string, nodeId: string): Raw | undefined => {
   const resolved = resolveDocument(doc) as unknown as { pages: { children: Raw[] }[] };
   const b = resolved.pages[0]!.children.find((x) => x.id === boardId)!;

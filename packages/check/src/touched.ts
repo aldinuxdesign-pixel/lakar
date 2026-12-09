@@ -1,7 +1,8 @@
 // Board dan node yang berubah antara dua dokumen ter-resolve (bahan check dan bounds execute). Murni.
 import type { ResolvedBoardNode as BoardNode, ResolvedChildNode as ChildNode, ResolvedDocument } from '@lakar/schema';
 
-const boardsOf = (doc: ResolvedDocument): BoardNode[] => doc.pages.flatMap((p) => p.children);
+// Hanya board (v20: node bebas di halaman tidak diperiksa check per-board).
+const boardsOf = (doc: ResolvedDocument): BoardNode[] => doc.pages.flatMap((p) => p.children.filter((c): c is BoardNode => c.type === 'board'));
 
 /**
  * Board tersentuh: ada di `after` tetapi tidak di `before`, atau JSON-nya (sudah ter-resolve, jadi

@@ -8,7 +8,7 @@ import { createServer, type Server } from 'node:http';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Browser, Page } from 'playwright-core';
-import { SCHEMA_VERSION, type IconGlyph, type ResolvedDocument } from '@lakar/schema';
+import { SCHEMA_VERSION, type IconGlyph, type ResolvedBoardNode, type ResolvedDocument } from '@lakar/schema';
 import { chromiumInstalled, DEFAULT_BROWSERS_PATH } from '../../../tests/support/browser.ts';
 import { CHROMIUM_ARGS, boardViewport, type FontFaceSource, type RenderResult } from '../src/index.js';
 
@@ -125,7 +125,7 @@ export async function render(
   p: Page = currentPage(),
   opts: { assetBase?: string; icons?: readonly IconGlyph[]; allowGlyphs?: readonly number[] } = {},
 ): Promise<{ result: RenderResult; png: Buffer | undefined }> {
-  const board = doc.pages.flatMap((pg) => pg.children).find((b) => b.id === boardId);
+  const board = doc.pages.flatMap((pg) => pg.children).find((b) => b.id === boardId) as ResolvedBoardNode | undefined;
   if (board) await p.setViewportSize(boardViewport(board));
   const args = [doc, boardId, fonts, opts.assetBase ?? ASSET_BASE, opts.icons ?? ICON_GLYPHS, opts.allowGlyphs ?? []];
   const result = (await p.evaluate(`(${RENDER_IN_PAGE})(${JSON.stringify(args)})`)) as RenderResult;

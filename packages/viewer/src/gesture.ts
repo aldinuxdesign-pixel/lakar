@@ -26,7 +26,12 @@ export type GeoNode = {
   children: GeoNode[];
   /** Master atau instance tersimpan (epic komponen story 4); isi instance = alamat komposit (id memuat `/`). */
   component?: 'master' | 'instance' | undefined;
+  /** Ukuran tersimpan `fill` per sumbu: dibekukan ke ukuran terukur saat node jadi node bebas (tanpa parent). */
+  fill?: { w: boolean; h: boolean } | undefined;
 };
+
+/** Akar halaman: board atau node bebas (v20) — posisinya koordinat halaman, tanpa parent. */
+export const isPageRoot = (n: GeoNode): boolean => n.parentId === undefined;
 
 /** Node yang isinya bukan node tersimpan: instance (akar) dan isi instance (alamat komposit, AD-12). */
 export const isLockedContainer = (n: GeoNode): boolean => n.component === 'instance' || n.id.includes('/');
@@ -95,6 +100,8 @@ export function pickTarget(path: readonly GeoNode[], selected: ReadonlySet<strin
     const n = path[i]!;
     if (selected.has(n.id) || (n.parentId !== undefined && scopeParents.has(n.parentId))) return n;
   }
+  // Node bebas (v20) = layer teratas sendiri (seperti anak langsung board); board → anak langsungnya.
+  if (path[0]!.type !== 'board') return path[0];
   return path[1] ?? path[0];
 }
 
@@ -129,6 +136,44 @@ export function resizeBox(start: Box, h: Handle, dx: number, dy: number, min = 1
     y = start.y + start.h - hh;
   }
   return { x, y, w, h: hh };
+}
+
+/**
+ * Resize dengan modifier seperti Figma: `aspect` (Shift) menjaga rasio w/h kotak awal, `center` (Alt) menarik kedua
+ * sisi berlawanan sekaligus sehingga pusat kotak tetap. Handle sisi + `aspect`: sisi lain ikut berskala, simetris
+ * terhadap pusatnya. Tanpa modifier hasilnya sama dengan `resizeBox`.
+ */
+export function resizeBoxMod(start: Box, h: Handle, dx: number, dy: number, { aspect = false, center = false }: { aspect?: boolean; center?: boolean } = {}, min = 1): Box {
+  const k = center ? 2 : 1;
+  const horiz = h.includes('e') || h.includes('w');
+  const vert = h.includes('n') || h.includes('s');
+  let w = start.w;
+  let hh = start.h;
+  if (h.includes('e')) w = start.w + k * dx;
+  if (h.includes('w')) w = start.w - k * dx;
+  if (h.includes('s')) hh = start.h + k * dy;
+  if (h.includes('n')) hh = start.h - k * dy;
+  w = Math.max(min, w);
+  hh = Math.max(min, hh);
+  if (aspect && start.w > 0 && start.h > 0) {
+    const r = start.w / start.h;
+    if (horiz && vert) {
+      if (w / start.w >= hh / start.h) hh = Math.max(min, w / r);
+      else w = Math.max(min, hh * r);
+    } else if (horiz) hh = Math.max(min, w / r);
+    else w = Math.max(min, hh * r);
+  }
+  const cx = start.x + start.w / 2;
+  const cy = start.y + start.h / 2;
+  if (center) return { x: cx - w / 2, y: cy - hh / 2, w, h: hh };
+  const x = h.includes('w') ? start.x + start.w - w : h.includes('e') ? start.x : cx - w / 2;
+  const y = h.includes('n') ? start.y + start.h - hh : h.includes('s') ? start.y : cy - hh / 2;
+  return { x, y, w, h: hh };
+}
+
+/** Shift saat geser (Figma): gerak dikunci ke sumbu dengan perpindahan terbesar. */
+export function lockAxis(d: Point): { d: Point; axis: 'x' | 'y' } {
+  return Math.abs(d.x) >= Math.abs(d.y) ? { d: { x: d.x, y: 0 }, axis: 'x' } : { d: { x: 0, y: d.y }, axis: 'y' };
 }
 
 /** Petakan kotak anggota dari bounding box `from` ke `to` (resize multi-seleksi). */
@@ -233,7 +278,9 @@ export type DropPlan =
   /** Anak absolute pada titik drop (frame 'none' atau board). */
   | { kind: 'absolute'; container: GeoNode }
   /** Anak flow pada indeks reorder kontainer flow. */
-  | { kind: 'flow'; container: GeoNode; target: ReorderTarget };
+  | { kind: 'flow'; container: GeoNode; target: ReorderTarget }
+  /** Dilepas di kanvas kosong (v20, paritas Figma): keluar dari parent jadi node bebas di halaman. */
+  | { kind: 'page' };
 
 /**
  * Evaluasi reparent saat `node` dilepas di titik `p` dengan kotak drop `box` (ukuran tak berubah). Kontainer layak
@@ -277,6 +324,8 @@ export function reparentPlan(path: readonly GeoNode[], node: GeoNode, box: Box, 
     if (own) return { kind: 'stay' };
     if (fitsInside(box, c.box)) return { kind: 'absolute', container: c };
   }
+  // Pointer di kanvas kosong (tidak di atas board/node mana pun): anak keluar dari parent-nya jadi node bebas.
+  if (node.parentId !== undefined && !isLockedContainer(node) && path.length === 0) return { kind: 'page' };
   return { kind: 'none' };
 }
 
@@ -298,7 +347,39 @@ export function reparentOps(node: GeoNode, box: Box, plan: DropPlan): DocOp[] {
     if (node.absolute) ops.push({ op: 'update', id: node.id, patch: { position: null, x: null, y: null } });
     return ops;
   }
+  if (plan.kind === 'page') {
+    // Node bebas: koordinat halaman; `fill` dibekukan ke ukuran terukur, constraints dilepas (tanpa parent).
+    const patch: Record<string, unknown> = { position: 'absolute', x: rnd(box.x), y: rnd(box.y), constraints: null };
+    if (node.fill?.w) patch.width = rnd(box.w);
+    if (node.fill?.h) patch.height = rnd(box.h);
+    return [
+      { op: 'move', id: node.id, parentId: null },
+      { op: 'update', id: node.id, patch },
+    ];
+  }
   return [];
+}
+
+/** Node semu (tidak ada di kontainer mana pun): indeks sisip salinan dihitung atas semua anak, termasuk aslinya. */
+const NO_NODE = { id: '\u0000dup', box: { x: 0, y: 0, w: 0, h: 0 } } as GeoNode;
+
+/** Target sisip salinan Alt+drag di kontainer flow: aslinya tetap ada, jadi tidak dikecualikan (indeks op `move`). */
+export const duplicateTarget = (container: GeoNode, p: Point): ReorderTarget => ({ ...reorderTarget(container, NO_NODE, p), noop: false });
+
+/**
+ * Op Alt+drag duplikat dengan rencana drop (paritas Figma; anak auto layout/frame/grup): `duplicate` ber-ref `dup0`
+ * (salinan sesudah asli di parent yang sama), lalu salinan dipindah ke tujuan rencana — flow: indeks sisip di titik
+ * `p`; absolute: x/y di ruang kontainer; page: node bebas. `stay`/`none`: salinan tetap di sebelah aslinya.
+ */
+export function duplicateOps(node: GeoNode, box: Box, plan: DropPlan, p: Point, name?: string): DocOp[] {
+  const ops: DocOp[] = [name ? { op: 'duplicate', id: node.id, patch: { name }, ref: 'dup0' } : { op: 'duplicate', id: node.id, ref: 'dup0' }];
+  const copy = { ...node, id: '@dup0' };
+  if (plan.kind === 'flow') {
+    const t = duplicateTarget(plan.container, p);
+    ops.push({ op: 'move', id: '@dup0', parentId: t.containerId, index: t.index });
+    if (node.absolute) ops.push({ op: 'update', id: '@dup0', patch: { position: null, x: null, y: null } });
+  } else if (plan.kind === 'absolute' || plan.kind === 'page') ops.push(...reparentOps(copy, box, plan));
+  return ops;
 }
 
 /** Tebal pad bingkai section di kanvas (spec-section-groups): dipakai `SectionLayer` di Canvas dan wilayah adopsi §D. */
@@ -387,4 +468,17 @@ export function sizeBadge(count: number, b: Box): string {
 export function posBadge(count: number, b: Box): string {
   const pos = `${rnd(b.x)}, ${rnd(b.y)}`;
   return count > 1 ? `${count} selected · ${pos}` : pos;
+}
+
+/**
+ * Dobel-klik handle auto layout (Figma "resize to fit" pada auto layout): sisi kiri/kanan → lebar Hug, atas/bawah →
+ * tinggi Hug, sudut → keduanya. Board (kolom) hanya tinggi (lebar board selalu tetap). Bukan auto layout → tanpa op.
+ */
+export function hugOps(n: GeoNode | undefined, handle: Handle): DocOp[] {
+  if (!n || (n.layout !== 'row' && n.layout !== 'column' && n.layout !== 'grid')) return [];
+  if (n.type !== 'frame' && n.type !== 'board') return [];
+  const patch: Record<string, unknown> = {};
+  if ((handle.includes('e') || handle.includes('w')) && n.type !== 'board') patch.width = 'hug';
+  if (handle.includes('n') || handle.includes('s')) patch.height = 'hug';
+  return Object.keys(patch).length ? [{ op: 'update', id: n.id, patch }] : [];
 }

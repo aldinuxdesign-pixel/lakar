@@ -40,7 +40,9 @@ export function visitStored(doc: unknown, visit: (v: StoredVisit) => void): void
   doc.pages.forEach((p, pi) => {
     if (!isObj(p) || !Array.isArray(p.children)) return;
     p.children.forEach((b, bi) => {
-      if (isObj(b) && Array.isArray(b.children)) b.children.forEach((c, i) => walk(c, ['pages', pi, 'children', bi, 'children', i], pi, bi, undefined, false));
+      // Node bebas (v20): akar halaman non-board ikut dikunjungi seperti anak board (bisa master/instance).
+      if (isObj(b) && b.type !== 'board') walk(b, ['pages', pi, 'children', bi], pi, bi, undefined, false);
+      else if (isObj(b) && Array.isArray(b.children)) b.children.forEach((c, i) => walk(c, ['pages', pi, 'children', bi, 'children', i], pi, bi, undefined, false));
     });
   });
 }
@@ -74,7 +76,7 @@ export function componentIssues(doc: unknown): ComponentIssue[] {
   if (isObj(doc) && Array.isArray(doc.pages)) {
     for (const p of doc.pages) {
       if (isObj(p) && typeof p.id === 'string') outerIds.add(p.id);
-      if (isObj(p) && Array.isArray(p.children)) for (const b of p.children) if (isObj(b) && typeof b.id === 'string') outerIds.add(b.id);
+      if (isObj(p) && Array.isArray(p.children)) for (const b of p.children) if (isObj(b) && b.type === 'board' && typeof b.id === 'string') outerIds.add(b.id);
     }
   }
   visitStored(doc, (v) => {

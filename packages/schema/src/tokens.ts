@@ -267,7 +267,7 @@ export function resolveTokens(doc: Doc, opts: ResolveTokensOptions = {}): Resolv
     return v;
   };
   const modeOf = (b: BoardNode | undefined) => tokenModeOf(b, modes, opts.mode);
-  const pages = doc.pages.map((p) => ({ ...p, children: p.children.map((b) => replace(b, modeOf(b))) }));
+  const pages = doc.pages.map((p) => ({ ...p, children: p.children.map((b) => replace(b, modeOf(b.type === 'board' ? b : undefined))) }));
   const resolved = { ...doc, pages };
   // Dokumen ter-ekspansi (id boleh alamat komposit, tanpa instance) atau dokumen tersimpan berisi instance.
   const r = (hasInstances(doc) ? LakarDocument : ExpandedLakarDocument).safeParse(resolved);
@@ -276,7 +276,10 @@ export function resolveTokens(doc: Doc, opts: ResolveTokensOptions = {}): Resolv
     const culprits = r.error.issues.flatMap((i) => {
       const under = (p: (string | number)[]) => i.path.every((seg, k) => String(p[k]) === String(seg));
       // Nilai efektif: mode board pemilik ref (path `pages.<p>.children.<b>...`) atau mode paksa.
-      const board = (path: (string | number)[]) => doc.pages[Number(path[1])]?.children[Number(path[3])];
+      const board = (path: (string | number)[]) => {
+        const b = doc.pages[Number(path[1])]?.children[Number(path[3])];
+        return b?.type === 'board' ? b : undefined;
+      };
       return refs
         .filter((ref) => under(ref.path))
         .map((ref) => `${ref.path.join('.')} ← ${ref.token}=${JSON.stringify(valueOf(ref.token, modeOf(board(ref.path))))}`);

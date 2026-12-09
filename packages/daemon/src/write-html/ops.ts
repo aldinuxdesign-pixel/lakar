@@ -85,6 +85,7 @@ function autoBoardPosition(page: Page): { x: number; y: number } {
   let right = -Infinity;
   let y = 0;
   for (const b of page.children) {
+    if (b.type !== 'board') continue;
     const r = b.x + b.width;
     if (r > right) {
       right = r;

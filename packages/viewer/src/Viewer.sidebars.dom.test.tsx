@@ -99,6 +99,18 @@ describe('Viewer — sidebar yang bisa dilipat', () => {
     expect(viewer()).toHaveClass('right-collapsed');
   });
 
+  it('ada seleksi: Ctrl/⌘+Alt+[ jadi send to back (alias Figma), sidebar tidak dilipat', async () => {
+    const { user } = await openViewer();
+    await waitFor(() =>
+      expect(document.querySelector('[data-layer="Card0001"]')).not.toBeNull(),
+    );
+    await user.click(
+      document.querySelector<HTMLElement>('[data-layer="Card0001"]')!,
+    );
+    key(window, 'BracketLeft', { altKey: true });
+    expect(viewer()).not.toHaveClass('left-collapsed');
+  });
+
   it('shortcut tidak berlaku saat mengetik di kolom input', async () => {
     const { user } = await openViewer();
     await user.click(screen.getByRole('tab', { name: 'Assets' }));

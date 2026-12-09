@@ -254,6 +254,7 @@ export function FileMenu({
   taken = EMPTY,
   onClose,
   onError,
+  panels,
 }: {
   target: MenuTarget;
   dialog?: 'rename' | 'delete';
@@ -269,6 +270,11 @@ export function FileMenu({
   folderOf?: string | null;
   onClose: () => void;
   onError: (message: string) => void;
+  /**
+   * Menu judul di editor (paritas Figma): panel Activity dan History dibuka dari sini, bukan tab panel kanan.
+   * `active` = panel yang sedang tampil (dicentang).
+   */
+  panels?: { active?: 'activity' | 'history' | undefined; onOpen: (panel: 'activity' | 'history') => void } | undefined;
 }) {
   const [phase, setPhase] = useState<'menu' | 'rename' | 'delete' | 'move'>(dialog ?? 'menu');
   const { slug } = target;
@@ -353,7 +359,20 @@ export function FileMenu({
         { label: 'Move to Archive', icon: 'archive', separator: true, run: act('archive', () => api.archiveFile(slug)) },
         { label: 'Delete', icon: 'trash', shortcut: SHORTCUT.delete.label, keys: SHORTCUT.delete.aria, danger: true, run: () => setPhase('delete') },
       ];
-  return <Menu x={target.x} y={target.y} items={items} onClose={onClose} />;
+  const panelItems: Item[] = panels
+    ? (['activity', 'history'] as const).map((id) => ({
+        label: id === 'activity' ? 'Activity' : 'History',
+        icon: id,
+        checked: panels.active === id,
+        run: () => {
+          onClose();
+          panels.onOpen(id);
+        },
+      }))
+    : [];
+  // Item file pertama sesudah panel diberi pemisah.
+  const all = panelItems.length ? [...panelItems, ...items.map((it, i) => (i === 0 ? { ...it, separator: true } : it))] : items;
+  return <Menu x={target.x} y={target.y} items={all} onClose={onClose} />;
 }
 
 const EMPTY: ReadonlySet<string> = new Set();

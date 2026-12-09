@@ -33,6 +33,11 @@ export function svgFromText(text: string | undefined): string | undefined {
  * Pilihan paste dari clipboard: file SVG dulu (nama file = nama layer), lalu teks SVG; selain itu undefined (paste
  * dibiarkan, tanpa `preventDefault`).
  */
+/** File gambar raster pertama (PNG/JPEG/WebP/GIF) dari clipboard/drop: Ctrl+V gambar dan drop file (paritas Figma). */
+export function rasterImages<F extends { type: string; name: string }>(files: readonly F[]): F[] {
+  return files.filter((f) => (f.type ? /^image\/(png|jpeg|webp|gif)$/.test(f.type) : /\.(png|jpe?g|webp|gif)$/i.test(f.name)));
+}
+
 export function clipboardSvg<F extends { type: string; name: string }>(input: { files: readonly F[]; text: string | undefined }): { file: F; name: string | undefined } | { text: string } | undefined {
   const file = input.files.find(isSvgFile);
   if (file) return { file, name: fileLayerName(file.name) };
@@ -179,7 +184,7 @@ type TreeNode = { id: string; type: string; children?: TreeNode[] };
  * Tujuan paste dari seleksi (alamat terakhir dipilih): board/frame terpilih itu sendiri, selain itu kontainer leluhur
  * terdekat. Alamat isi instance (`I/…`) memakai instance terluar; instance bukan tujuan, jadi naik ke parent-nya.
  */
-export function pasteTarget(doc: Pick<LakarDocument, 'pages'>, selection: readonly string[]): { parentId: string } | { error: string } {
+export function pasteTarget(doc: Pick<LakarDocument, 'pages'>, selection: readonly string[], copied?: ReadonlySet<string>): { parentId: string } | { error: string } {
   const last = selection[selection.length - 1];
   if (!last) return { error: PASTE_NO_TARGET };
   const id = last.split('/')[0]!;
@@ -198,8 +203,13 @@ export function pasteTarget(doc: Pick<LakarDocument, 'pages'>, selection: readon
       if (!chain) continue;
       for (let i = chain.length - 1; i >= 0; i--) {
         const n = chain[i]!;
+        // Paritas Figma: menempel salinan frame yang sedang terpilih → di sebelahnya (parent-nya), bukan ke dalamnya.
+        if (copied?.has(n.id)) continue;
         if (n.type === 'board' || n.type === 'frame') return { parentId: n.id };
       }
+      // Tanpa kontainer: salinan board terpilih → board itu (daemon menaruh board baru di sebelahnya); node bebas
+      // (v20) → halaman, hasil paste juga node bebas di kanvas.
+      return chain[0]!.type === 'board' ? { parentId: chain[0]!.id } : { parentId: p.id };
     }
   }
   return { error: PASTE_NO_TARGET };
@@ -414,3 +424,14 @@ export function pasteReportText(r: PasteReport, layer: string): string {
   if (items.length) lines.push(`Not imported (${items.length}):`, ...items.map((i) => `- ${i.what}: ${i.why}`));
   return lines.join('\n');
 }
+
+/** ID akar envelope clipboard Lakar (asal salinan); bukan envelope → kosong. */
+export function envelopeIds(content: string): Set<string> {
+  try {
+    const env = JSON.parse(content) as { nodes?: { id?: unknown }[] };
+    return new Set((env.nodes ?? []).flatMap((n) => (n && typeof n.id === 'string' ? [n.id] : [])));
+  } catch {
+    return new Set();
+  }
+}
+

@@ -28,6 +28,7 @@ const OP_KEYS: Record<DocOpKind, { required: readonly string[]; optional: readon
   insertPage: { required: ['page'], optional: ['index'] },
   removePage: { required: ['id'], optional: [] },
   renamePage: { required: ['id', 'name'], optional: [] },
+  setPageBackground: { required: ['id', 'background'], optional: [] },
   movePage: { required: ['id', 'index'], optional: [] },
 };
 
@@ -158,6 +159,9 @@ export function applyOps(tx: Transaction, ops: unknown): ApplyOpsResult {
           break;
         case 'renamePage':
           tx.renamePage(addr(o.id) as string, o.name);
+          break;
+        case 'setPageBackground':
+          tx.setPageBackground(addr(o.id) as string, o.background);
           break;
         case 'movePage':
           tx.movePage(addr(o.id) as string, o.index);
@@ -295,6 +299,10 @@ export function recordOps(tx: Transaction): { tx: Transaction; ops: DocOp[]; loc
     renamePage(id, name) {
       tx.renamePage(id, name);
       ops.push({ op: 'renamePage', id: remap(String(id)), name: String(name) });
+    },
+    setPageBackground(id, background) {
+      tx.setPageBackground(id, background);
+      ops.push({ op: 'setPageBackground', id: remap(String(id)), background: background as string | null });
     },
     movePage(id, index) {
       tx.movePage(id, index);

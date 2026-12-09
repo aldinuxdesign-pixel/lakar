@@ -348,10 +348,14 @@ export function expandInstances(doc: Doc): ExpandedDocument {
   const x = expander(doc);
   const pages = doc.pages.map((p) => ({
     ...p,
-    children: p.children.map((b) => {
-      x.setBoard(b.id);
-      return { ...b, children: b.children.map((c) => x.copy(c, undefined, [])).filter((c): c is Mut => c !== null) };
-    }),
+    children: p.children
+      .map((b) => {
+        x.setBoard(b.id);
+        // Node bebas (v20): diekspansi seperti anak board; akar instance yang tersembunyi hilang dari halaman.
+        if (b.type !== 'board') return x.copy(b, undefined, []);
+        return { ...b, children: b.children.map((c) => x.copy(c, undefined, [])).filter((c): c is Mut => c !== null) };
+      })
+      .filter((b) => b !== null),
   }));
   const out = { ...doc, pages };
   const r = ExpandedLakarDocument.safeParse(out);

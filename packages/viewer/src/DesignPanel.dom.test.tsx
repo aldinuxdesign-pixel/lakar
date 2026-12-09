@@ -53,10 +53,12 @@ describe('DesignPanel — struktur seksi (spec-design-panel-figma)', () => {
     screen.getByLabelText('Y');
     screen.getByLabelText('W');
     screen.getByLabelText('H');
-    // 6 align + 2 distribute + tombol "···" overflow (desain E5).
+    // Paritas Figma UI3: 2 kelompok × 3 align; distribute di menu "···".
     screen.getByRole('button', { name: 'Align left' });
-    screen.getByRole('button', { name: 'Distribute horizontally' });
-    screen.getByRole('button', { name: 'More alignment actions' });
+    expect(screen.queryByRole('button', { name: 'Distribute horizontally' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'More alignment actions' }));
+    screen.getByRole('menuitem', { name: /Distribute horizontal/ });
+    fireEvent.keyDown(document, { key: 'Escape' });
     screen.getByRole('button', { name: /Width sizing/ });
     fireEvent.click(screen.getByRole('button', { name: 'Align left' }));
     expect(run).toHaveBeenCalledWith('align-left');
@@ -379,5 +381,113 @@ describe('DesignPanel — seksi bawah + read-only', () => {
     expect((screen.getByRole('button', { name: 'Wrap' }) as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByLabelText('X') as HTMLInputElement).disabled).toBe(true);
     screen.getByText(/Read only while previewing/);
+  });
+});
+
+describe('DesignPanel — kolom angka seperti Figma', () => {
+  const target = () => t('a', { position: 'absolute', x: 10, y: 20, width: 100, height: 50 }, { parentLayout: 'none' });
+  const lastPatch = (onCommit: ReturnType<typeof panel>) => (onCommit.mock.calls.at(-1)?.[0] as { patch?: Record<string, unknown> }[] | undefined)?.[0]?.patch;
+
+  it('↑ menaikkan 1, langsung di-commit', async () => {
+    const onCommit = panel([target()]);
+    const x = screen.getByLabelText('X');
+    x.focus();
+    fireEvent.keyDown(x, { key: 'ArrowUp' });
+    await waitFor(() => expect(lastPatch(onCommit)).toMatchObject({ x: 11 }));
+  });
+
+  it('Shift+↓ menurunkan 10', async () => {
+    const onCommit = panel([target()]);
+    const w = screen.getByLabelText('W');
+    w.focus();
+    fireEvent.keyDown(w, { key: 'ArrowDown', shiftKey: true });
+    await waitFor(() => expect(lastPatch(onCommit)).toMatchObject({ width: 90 }));
+  });
+
+  it('ekspresi matematika dihitung saat commit (100/2 → 50)', async () => {
+    const onCommit = panel([target()]);
+    const w = screen.getByLabelText('W');
+    w.focus();
+    fireEvent.change(w, { target: { value: '100/2' } });
+    fireEvent.keyDown(w, { key: 'Enter' });
+    fireEvent.blur(w);
+    await waitFor(() => expect(lastPatch(onCommit)).toMatchObject({ width: 50 }));
+  });
+});
+
+describe('DesignPanel — ↑ beruntun sebelum dokumen termuat ulang', () => {
+  it('tiga kali ↑ cepat → 11, 12, 13 (bukan 11 tiga kali)', { timeout: 12000 }, async () => {
+    const onCommit = panel([t('a', { position: 'absolute', x: 10, y: 20, width: 100, height: 50 }, { parentLayout: 'none' })]);
+    const x = screen.getByLabelText('X') as HTMLInputElement;
+    x.focus();
+    fireEvent.keyDown(x, { key: 'ArrowUp' });
+    fireEvent.keyDown(x, { key: 'ArrowUp' });
+    fireEvent.keyDown(x, { key: 'ArrowUp' });
+    expect(x.value).toBe('13');
+    // Antrean panel mengirim satu commit per rev; rev tes tidak maju, jadi sisanya menyusul lewat batas tunggu antrean.
+    await waitFor(() => expect(onCommit).toHaveBeenCalledTimes(3), {
+      timeout: 8000,
+    });
+    const xs = onCommit.mock.calls.map((c) => (c[0] as unknown as { patch: { x: number } }[])[0]!.patch.x);
+    expect(xs).toEqual([11, 12, 13]);
+  });
+});
+
+describe('DesignPanel — kolom rotasi (paritas Figma)', () => {
+  it('Position punya Rotation untuk layer; nilai dinormalkan ke −180…180', async () => {
+    const onCommit = panel([
+      t(
+        'a',
+        {
+          position: 'absolute',
+          x: 0,
+          y: 0,
+          width: 10,
+          height: 10,
+          rotation: 15,
+        },
+        { parentLayout: 'none' },
+      ),
+    ]);
+    const r = screen.getByLabelText('Rotation') as HTMLInputElement;
+    expect(r.value).toBe('15°');
+    r.focus();
+    fireEvent.change(r, { target: { value: '370' } });
+    fireEvent.keyDown(r, { key: 'Enter' });
+    fireEvent.blur(r);
+    await waitFor(() =>
+      expect(
+        (
+          onCommit.mock.calls.at(-1)?.[0] as unknown as {
+            patch: Record<string, unknown>;
+          }[]
+        )[0]!.patch,
+      ).toMatchObject({ rotation: 10 }),
+    );
+  });
+  it('board tidak punya kolom Rotation', () => {
+    panel([t('b', { x: 0, y: 0, width: 400, height: 300 }, { type: 'board', parentLayout: undefined })]);
+    expect(screen.queryByLabelText('Rotation')).toBeNull();
+  });
+});
+
+describe('DesignPanel tanpa seleksi — seksi Page (paritas Figma)', () => {
+  it('menampilkan Page/Theme/Export (bukan pesan kosong); hex latar → op setPageBackground; reset → null', async () => {
+    const onCommit = panel([], true, {
+      page: { id: 'Page0001', background: '#1E1E1E' },
+    });
+    expect(screen.queryByText('Nothing selected')).toBeNull();
+    const headings = screen.getAllByRole('heading').map((h) => h.textContent);
+    expect(headings[0]).toBe('Page');
+    const input = screen.getByRole('textbox', {
+      name: 'Background color',
+    }) as HTMLInputElement;
+    expect(input.value).toBe('1E1E1E');
+    fireEvent.focus(input);
+    fireEvent.change(input, { target: { value: 'F5F5F5' } });
+    fireEvent.blur(input);
+    await waitFor(() => expect(onCommit).toHaveBeenCalledWith([{ op: 'setPageBackground', id: 'Page0001', background: '#F5F5F5' }], 'Change page background'));
+    fireEvent.click(screen.getByRole('button', { name: 'Reset background' }));
+    await waitFor(() => expect(onCommit).toHaveBeenCalledWith([{ op: 'setPageBackground', id: 'Page0001', background: null }], 'Reset page background'));
   });
 });

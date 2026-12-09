@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { LakarError, resolveDocument, type KeyframesDef, type LakarDocument } from '@lakar/schema';
+import { LakarError, resolveDocument, type KeyframesDef, type LakarDocument, type ResolvedBoardNode } from '@lakar/schema';
 import { applyOps, beginTransaction, createDocument, recordOps, transact } from './index.js';
 
 const boardIn = () => ({ type: 'board', name: 'Home', x: 0, y: 0, width: 390, height: 844, screen: 'mobile' });
@@ -111,7 +111,7 @@ describe('animasi v17: core ops', () => {
     tx.update(replace, { animations: [{ keyframesRef: 'custom' }] });
     const doc = tx.commit('components').doc;
     const resolved = resolveDocument(doc);
-    const nodes = resolved.pages[0]!.children[0]!.children as any[];
+    const nodes = (resolved.pages[0]!.children[0] as ResolvedBoardNode).children as any[];
     expect(nodes.find((n) => n.id === keep).animations).toEqual([{ presetId: 'fade' }]);
     expect(nodes.find((n) => n.id === replace).animations).toEqual([{ keyframesRef: 'custom' }]);
   });

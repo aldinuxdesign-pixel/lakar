@@ -1,11 +1,11 @@
 // Canvas live (spec-canvas-agent-effects, spec-progressive-live-build, spec-vektor-5-pen-tool): wiring efek agen
 // (reveal bertahap node baru, label Generating, Follow ke seksi baru) dan Pen tool (keyboard capture, tanpa request
 // untuk path < 2 titik), diuji lewat DOM dengan board yang benar-benar di-mount oleh @lakar/render ke shadow root.
-import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { act, createEvent, fireEvent, screen, waitFor } from '@testing-library/react';
 import type { ComponentProps } from 'react';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { REVEAL_MS, REVEAL_SHELL_MS, REVEAL_STEP_MS, type FadePlan } from './agentEffects';
-import { Canvas } from './Canvas';
+import { Canvas, type CanvasTool, wheelZoomFactor, wheelZoomStep } from './Canvas';
 import type { AgentPresence, PendingAgent } from './presence';
 import type { WorkingMark } from './agentWorking';
 import { dom, reducedMotion, renderUi } from './test/dom';
@@ -496,91 +496,134 @@ describe('Canvas — Follow berirama untuk banyak execute kecil (spec-skeleton-l
   });
 });
 
-describe('Canvas — preset perangkat tool Frame (spec-viewer-device-presets)', () => {
-  function frameCanvas() {
+describe('Canvas — tool Frame dilaporkan ke Viewer (panel preset di sidebar kanan, paritas Figma)', () => {
+  it('tidak ada popover preset di kanvas; onToolChange melaporkan tool; toolRef mengganti tool dari luar', async () => {
+    const onToolChange = vi.fn();
+    const toolRef: { current: ((t: CanvasTool) => void) | undefined } = { current: undefined };
+    const t = renderUi(<Canvas {...baseProps({ editable: true, onInsert: vi.fn(), onToolChange, toolRef })} />);
+    const frameTool = () => screen.getByRole('button', { name: 'Frame (F)' });
+    await t.user.click(frameTool());
+    expect(onToolChange).toHaveBeenLastCalledWith('frame');
+    expect(document.querySelector('.frame-presets')).toBeNull();
+    act(() => toolRef.current?.('select'));
+    expect(frameTool()).toHaveAttribute('aria-pressed', 'false');
+    expect(onToolChange).toHaveBeenLastCalledWith('select');
+  });
+});
+
+describe('wheelZoomFactor (ctrl/⌘ + wheel, pinch)', () => {
+  it('pinch trackpad (delta kecil) tetap mengikuti jari: deltaY 4 → ±4%', () => {
+    expect(wheelZoomFactor(4)).toBeCloseTo(Math.exp(-0.04));
+    expect(wheelZoomFactor(-4)).toBeCloseTo(Math.exp(0.04));
+  });
+
+  it('bertahap: scroll lebih cepat → zoom lebih cepat, tetapi makin landai (tanpa patahan)', () => {
+    const steps = [1, 4, 6, 8, 10, 20, 50, 100, 300, 1000].map(wheelZoomStep);
+    for (let i = 1; i < steps.length; i++) expect(steps[i]!).toBeGreaterThan(steps[i - 1]!);
+    // Gain per piksel menurun di atas wilayah linear.
+    expect((wheelZoomStep(20) - wheelZoomStep(10)) / 10).toBeGreaterThan((wheelZoomStep(110) - wheelZoomStep(100)) / 10);
+    // Kontinu di batas linear.
+    expect(wheelZoomStep(6.001)).toBeCloseTo(6, 2);
+  });
+
+  it('satu notch roda mouse (deltaY ±100) ≈ ±18%, bukan ±2,7×; delta ekstrem tetap dibatasi', () => {
+    expect(wheelZoomFactor(-100)).toBeGreaterThan(1.15);
+    expect(wheelZoomFactor(-100)).toBeLessThan(1.2);
+    expect(wheelZoomFactor(-1e6)).toBeCloseTo(Math.exp(0.24));
+  });
+
+  it('zoom in lalu zoom out dengan delta sama kembali ke zoom awal', () => {
+    expect(wheelZoomFactor(-100) * wheelZoomFactor(100)).toBeCloseTo(1);
+  });
+});
+
+describe('Canvas — drag tool sisip membentuk shape (tanpa klik dulu)', () => {
+  function insertCanvas() {
     const onInsert = vi.fn();
-    const onFramePreset = vi.fn();
-    const view = renderUi(<Canvas {...baseProps({ editable: true, onInsert, onFramePreset })} />);
-    return { ...view, onInsert, onFramePreset };
+    const view = renderUi(<Canvas {...baseProps({ editable: true, onInsert })} />);
+    return { ...view, onInsert };
   }
-  const frameTool = () => screen.getByRole('button', { name: 'Frame (F)' });
+  const board = () => document.querySelector(`[data-board="${BOARD}"]`)!;
+  /** Tekan di a, gerak ke b, lepas di b (koordinat client = halaman: kamera 0,0,1, kanvas di 0,0 jsdom). */
+  const dragOn = (a: [number, number], b: [number, number], mods: { shiftKey?: boolean; altKey?: boolean } = {}) => {
+    const el = board();
+    fireEvent.pointerDown(el, { clientX: a[0], clientY: a[1], button: 0, buttons: 1, pointerId: 1, pointerType: 'mouse' });
+    fireEvent.pointerMove(el, { clientX: b[0], clientY: b[1], buttons: 1, pointerId: 1, pointerType: 'mouse', ...mods });
+    fireEvent.pointerUp(el, { clientX: b[0], clientY: b[1], button: 0, pointerId: 1, pointerType: 'mouse', ...mods });
+  };
 
-  it('tool Frame aktif → popover preset tampil; klik preset memanggil onFramePreset dengan nama+ukuran+screen', async () => {
-    const t = frameCanvas();
-    expect(document.querySelector('.frame-presets')).toBeNull();
-    await t.user.click(frameTool());
-    const group = screen.getByRole('group', { name: 'Frame presets' });
-    await t.user.click(within(group).getByRole('button', { name: /^iPhone 18 Pro(?! Max)/ }));
-    expect(t.onFramePreset).toHaveBeenCalledWith({ name: 'iPhone 18 Pro', width: 402, height: 874, screen: 'mobile' });
-    // Tool tetap aktif untuk sisip berikutnya; popover tetap terbuka.
-    expect(frameTool()).toHaveAttribute('aria-pressed', 'true');
-    expect(document.querySelector('.frame-presets')).not.toBeNull();
+  it('Rectangle: drag di board → sisip dengan posisi dan ukuran hasil drag; pratinjau tampil selama drag', async () => {
+    const t = insertCanvas();
+    await t.user.click(screen.getByRole('button', { name: 'Rectangle (R)' }));
+    const el = board();
+    fireEvent.pointerDown(el, { clientX: 20, clientY: 30, button: 0, buttons: 1, pointerId: 1, pointerType: 'mouse' });
+    fireEvent.pointerMove(el, { clientX: 120, clientY: 90, buttons: 1, pointerId: 1, pointerType: 'mouse' });
+    expect(document.querySelector('.selection .size-badge')?.textContent).toBe('100 × 60');
+    fireEvent.pointerUp(el, { clientX: 120, clientY: 90, button: 0, pointerId: 1, pointerType: 'mouse' });
+    expect(t.onInsert).toHaveBeenCalledWith('rect', { boardId: BOARD, x: 20, y: 30, size: { width: 100, height: 60 } });
+    expect(document.querySelector('.selection .size-badge')).toBeNull();
   });
 
-  // spec-design-batch item 5 (desain c5NBC): grup CUSTOM + dialog Custom size.
-  it('Custom…: dialog W/H; Add frame menyisipkan + menyimpan (W < 600 = mobile); × menghapus dengan toast Undo', async () => {
-    localStorage.removeItem('lakar.devicePresets.custom');
-    const onToast = vi.fn();
-    const onFramePreset = vi.fn();
-    const t = renderUi(<Canvas {...baseProps({ editable: true, onInsert: vi.fn(), onFramePreset, onToast })} />);
-    await t.user.click(screen.getByRole('button', { name: 'Frame (F)' }));
-    const group = screen.getByRole('group', { name: 'Frame presets' });
-    await t.user.click(within(group).getByRole('button', { name: 'Custom…' }));
-    const dlg = screen.getByRole('dialog', { name: 'Custom size' });
-    const w = within(dlg).getByLabelText('Width');
-    expect(document.activeElement).toBe(w);
-    await t.user.clear(w);
-    await t.user.type(w, '0');
-    expect(within(dlg).getByRole('alert').textContent).toBe('Width must be 1–10000 px.');
-    expect((within(dlg).getByRole('button', { name: 'Add frame' }) as HTMLButtonElement).disabled).toBe(true);
-    await t.user.clear(w);
-    await t.user.type(w, '198');
-    const h = within(dlg).getByLabelText('Height');
-    await t.user.clear(h);
-    await t.user.type(h, '242');
-    await t.user.type(within(dlg).getByLabelText('Name'), 'Watch 45');
-    await t.user.click(within(dlg).getByRole('button', { name: 'Add frame' }));
-    expect(onFramePreset).toHaveBeenCalledWith({ name: 'Watch 45', width: 198, height: 242, screen: 'mobile' });
-    expect(screen.queryByRole('dialog', { name: 'Custom size' })).toBeNull();
-    expect(JSON.parse(localStorage.getItem('lakar.devicePresets.custom')!)).toEqual([{ name: 'Watch 45', width: 198, height: 242 }]);
-    // Baris tersimpan tampil di grup CUSTOM, sebelum "Custom…".
-    expect(within(group).getByRole('button', { name: /^Watch 45/ })).toBeTruthy();
-    await t.user.click(within(group).getByRole('button', { name: 'Remove Watch 45' }));
-    expect(localStorage.getItem('lakar.devicePresets.custom')).toBe('[]');
-    const toast = onToast.mock.calls[0]![0] as { message: string; action: { label: string; run: () => void } };
-    expect(toast.message).toBe('Removed Watch 45');
-    act(() => toast.action.run());
-    expect(within(group).getByRole('button', { name: /^Watch 45/ })).toBeTruthy();
+  it('drag ke kiri atas tetap menghasilkan ukuran positif; Shift = 1:1', async () => {
+    const t = insertCanvas();
+    await t.user.click(screen.getByRole('button', { name: 'Ellipse (O)' }));
+    dragOn([150, 150], [100, 130], { shiftKey: true });
+    expect(t.onInsert).toHaveBeenCalledWith('ellipse', { boardId: BOARD, x: 100, y: 100, size: { width: 50, height: 50 } });
   });
 
-  it('Custom… sekali pakai: Save to presets mati → disisipkan tanpa disimpan; Escape menutup dialog, strip tetap', async () => {
-    localStorage.removeItem('lakar.devicePresets.custom');
-    const onFramePreset = vi.fn();
-    const t = renderUi(<Canvas {...baseProps({ editable: true, onInsert: vi.fn(), onFramePreset })} />);
-    await t.user.click(screen.getByRole('button', { name: 'Frame (F)' }));
-    await t.user.click(screen.getByRole('button', { name: 'Custom…' }));
-    let dlg = screen.getByRole('dialog', { name: 'Custom size' });
-    await t.user.keyboard('{Escape}');
-    expect(screen.queryByRole('dialog', { name: 'Custom size' })).toBeNull();
-    expect(document.querySelector('.frame-presets')).not.toBeNull();
-    await t.user.click(screen.getByRole('button', { name: 'Custom…' }));
-    dlg = screen.getByRole('dialog', { name: 'Custom size' });
-    await t.user.click(within(dlg).getByRole('checkbox', { name: 'Save to presets' }));
-    await t.user.click(within(dlg).getByRole('button', { name: 'Add frame' }));
-    expect(onFramePreset).toHaveBeenCalledWith({ name: 'Custom', width: 1080, height: 1920, screen: 'app' });
-    expect(localStorage.getItem('lakar.devicePresets.custom')).toBeNull();
+  it('klik tanpa drag tetap menyisip ukuran default; Text: klik = lebar otomatis, drag = kotak berlebar tetap', async () => {
+    const t = insertCanvas();
+    await t.user.click(screen.getByRole('button', { name: 'Rectangle (R)' }));
+    dragOn([40, 40], [40, 40]);
+    expect(t.onInsert).toHaveBeenLastCalledWith('rect', { boardId: BOARD, x: 40, y: 40 });
+    await t.user.click(screen.getByRole('button', { name: 'Text (T)' }));
+    dragOn([60, 70], [60, 70]);
+    expect(t.onInsert).toHaveBeenLastCalledWith('text', { boardId: BOARD, x: 60, y: 70 });
+    await t.user.click(screen.getByRole('button', { name: 'Text (T)' }));
+    dragOn([60, 70], [160, 120]);
+    expect(t.onInsert).toHaveBeenLastCalledWith('text', { boardId: BOARD, x: 60, y: 70, size: { width: 100, height: 50 } });
   });
 
-  it('kembali ke Select menutup popover; tanpa onFramePreset popover tidak dirender', async () => {
-    const t = frameCanvas();
-    await t.user.click(frameTool());
-    expect(document.querySelector('.frame-presets')).not.toBeNull();
-    await t.user.keyboard('v');
-    expect(document.querySelector('.frame-presets')).toBeNull();
+  it('tahan Space sambil menggambar: shape bergeser mengikuti pointer, ukurannya tetap', async () => {
+    const t = insertCanvas();
+    await t.user.click(screen.getByRole('button', { name: 'Rectangle (R)' }));
+    const el = board();
+    fireEvent.pointerDown(el, { clientX: 20, clientY: 20, button: 0, buttons: 1, pointerId: 1, pointerType: 'mouse' });
+    fireEvent.pointerMove(el, { clientX: 120, clientY: 80, buttons: 1, pointerId: 1, pointerType: 'mouse' });
+    fireEvent.keyDown(window, { key: ' ', code: 'Space' });
+    fireEvent.pointerMove(el, { clientX: 150, clientY: 100, buttons: 1, pointerId: 1, pointerType: 'mouse' });
+    expect(document.querySelector('.selection .size-badge')?.textContent).toBe('100 × 60');
+    fireEvent.keyUp(window, { key: ' ', code: 'Space' });
+    fireEvent.pointerMove(el, { clientX: 170, clientY: 110, buttons: 1, pointerId: 1, pointerType: 'mouse' });
+    fireEvent.pointerUp(el, { clientX: 170, clientY: 110, button: 0, pointerId: 1, pointerType: 'mouse' });
+    expect(t.onInsert).toHaveBeenLastCalledWith('rect', { boardId: BOARD, x: 50, y: 40, size: { width: 120, height: 70 } });
+  });
 
-    t.unmount();
-    renderUi(<Canvas {...baseProps({ editable: true, onInsert: vi.fn() })} />);
-    await t.user.click(screen.getByRole('button', { name: 'Frame (F)' }));
-    expect(document.querySelector('.frame-presets')).toBeNull();
+  it('Shift ditekan tanpa menggerakkan pointer: pratinjau langsung jadi 1:1', async () => {
+    const t = insertCanvas();
+    await t.user.click(screen.getByRole('button', { name: 'Rectangle (R)' }));
+    const el = board();
+    fireEvent.pointerDown(el, { clientX: 20, clientY: 20, button: 0, buttons: 1, pointerId: 1, pointerType: 'mouse' });
+    fireEvent.pointerMove(el, { clientX: 120, clientY: 80, buttons: 1, pointerId: 1, pointerType: 'mouse' });
+    expect(document.querySelector('.selection .size-badge')?.textContent).toBe('100 × 60');
+    fireEvent.keyDown(window, { key: 'Shift', shiftKey: true });
+    await waitFor(() => expect(document.querySelector('.selection .size-badge')?.textContent).toBe('100 × 100'));
+  });
+});
+
+describe('Canvas — drop file gambar dari OS (paritas Figma)', () => {
+  it('dragover file diterima; drop → onDropFiles dengan titik halaman', () => {
+    const onDropFiles = vi.fn();
+    renderUi(<Canvas {...baseProps({ editable: true, onDropFiles })} />);
+    const canvas = document.querySelector<HTMLElement>('section.canvas')!;
+    const file = new File([new Uint8Array([1])], 'a.png', { type: 'image/png' });
+    const dataTransfer = { types: ['Files'], files: [file], getData: () => '', dropEffect: 'none' };
+    const over = fireEvent.dragOver(canvas, { dataTransfer, clientX: 50, clientY: 60 });
+    expect(over).toBe(false);
+    // DragEvent jsdom tidak membawa clientX/clientY: set langsung pada event.
+    const drop = createEvent.drop(canvas, { dataTransfer });
+    Object.defineProperties(drop, { clientX: { value: 50 }, clientY: { value: 60 } });
+    fireEvent(canvas, drop);
+    expect(onDropFiles).toHaveBeenCalledWith([file], { x: 50, y: 60 });
   });
 });

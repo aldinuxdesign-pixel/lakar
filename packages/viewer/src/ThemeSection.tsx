@@ -4,6 +4,7 @@
 // "⋯" (Import CSS/DTCG, Copy tokens as CSS, Export/Copy DTCG JSON, tambah/rename mode).
 // Setiap aksi = satu permintaan ops lewat `onCommit` Viewer (History + undo per jendela, AD-7/AD-8); pembangun op di
 // themeModel.ts (murni). Edit mengantre sampai rev commit sebelumnya tampil (antrean sama seperti ThemePanel lama).
+import { ColorPicker } from './ColorPicker';
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { TOKEN_TYPES, type DocOp, type LakarDocument, type TokenType } from '@lakar/schema';
 import { dtcgTokensJson, tokensCss } from '@lakar/codegen';
@@ -13,6 +14,7 @@ import { copiedTokensLabel } from './cssImport';
 import { withHex } from './designValues';
 import { Icon } from './icons';
 import { CopyTokensPopover } from './TokensCss';
+import { VariablesModal } from './VariablesModal';
 import {
   addModeOps,
   addTokenOps,
@@ -44,7 +46,7 @@ const ROW_CAP = 6;
  * Antrean commit: `run(build)` membangun op dari dokumen terbaru saat gilirannya tiba (sesudah rev commit
  * sebelumnya tampil). Build yang kini gagal/tanpa perubahan dilewati; commit gagal membuang antrean.
  */
-function useCommitQueue(doc: ThemeDoc, rev: number, editable: boolean, onCommit: Commit) {
+export function useCommitQueue(doc: ThemeDoc, rev: number, editable: boolean, onCommit: Commit) {
   const live = useRef({ doc, rev, editable, onCommit });
   live.current = { doc, rev, editable, onCommit };
   const queue = useRef<((d: ThemeDoc) => Built)[]>([]);
@@ -94,7 +96,7 @@ function useCommitQueue(doc: ThemeDoc, rev: number, editable: boolean, onCommit:
 type Submit = (text: string) => string | undefined;
 
 /** Input sel/nama: Enter commit (error → tetap terbuka), blur commit, Escape batal. */
-function CellInput({
+export function CellInput({
   initial,
   placeholder,
   label,
@@ -149,24 +151,20 @@ function CellInput({
   );
 }
 
-/** Swatch warna token: color picker native, commit sekali saat picker ditutup (event `change`). */
-function TokenSwatch({ color, disabled, label, onPick }: { color: string; disabled: boolean; label: string; onPick: (hex: string) => void }) {
-  const ref = useRef<HTMLInputElement>(null);
+/** Swatch warna token: color picker kustom di kiri sidebar (commit tiap gerakan selesai / saat pointer keluar picker). */
+export function TokenSwatch({ color, disabled, label, onPick }: { color: string; disabled: boolean; label: string; onPick: (hex: string) => void }) {
+  const ref = useRef<HTMLButtonElement>(null);
+  const [open, setOpen] = useState(false);
   const pick = useRef(onPick);
   pick.current = onPick;
-  const solid = /^#[0-9a-f]{6}/i.test(color) ? color.slice(0, 7).toLowerCase() : '#000000';
-  useEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    const onChange = () => pick.current(el.value);
-    el.addEventListener('change', onChange);
-    return () => el.removeEventListener('change', onChange);
-  }, [solid]);
+  const hex = /^#[0-9a-f]{6}([0-9a-f]{2})?$/i.test(color) ? color : undefined;
   return (
-    <label className={`dp-swatch${disabled ? ' disabled' : ''}`} title={label}>
-      <i style={{ background: color }} />
-      <input ref={ref} type="color" defaultValue={solid} key={solid} disabled={disabled} aria-label={label} />
-    </label>
+    <>
+      <button ref={ref} type="button" className={`dp-swatch${disabled ? ' disabled' : ''}`} title={label} aria-label={label} aria-haspopup="dialog" aria-expanded={open} disabled={disabled} onClick={() => setOpen((o) => !o)}>
+        <i style={{ background: color }} />
+      </button>
+      {open && ref.current && <ColorPicker anchor={ref.current} value={hex} label={label} onChange={(h) => pick.current(h)} onClose={() => setOpen(false)} />}
+    </>
   );
 }
 
@@ -223,6 +221,8 @@ export function ThemeSection({
   const [copyOpen, setCopyOpen] = useState(false);
   const [menu, setMenu] = useState(false);
   const [copiedDtcg, setCopiedDtcg] = useState(false);
+  /** Manajer Variables (Collections/Groups ala Figma) — modal di-portal ke body. */
+  const [varsOpen, setVarsOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const usage = useMemo(() => usageCounts(head), [head]);
   const count = Object.keys(tokens).length;
@@ -373,7 +373,7 @@ export function ThemeSection({
               )}
               {editable && onImportDtcg && (
                 <button type="button" role="menuitem" className="theme-menu-item" onClick={() => { setMenu(false); onImportDtcg(); }}>
-                  Import DTCG tokens (.json)…
+                  Import variables (.json)…
                 </button>
               )}
               {(onImportCss || onImportDtcg) && <span className="theme-menu-sep" />}
@@ -432,12 +432,17 @@ export function ThemeSection({
           )}
         </span>
         {copyOpen && <CopyTokensPopover doc={doc} onClose={() => setCopyOpen(false)} />}
+        {varsOpen && <VariablesModal doc={doc} rev={rev} editable={editable} onCommit={onCommit} onToast={onToast} onClose={() => setVarsOpen(false)} />}
       </div>
       {/*
         Aksi header Theme (desain o5ewg kartu 1): dua tombol sekunder 28 px, ikon 13, jarak 8, rata kanan. Copy = instan
         (serialisasi semua mode → clipboard → toast); gagal → toast lekat dengan "Show CSS" (popover Copy tokens).
       */}
       <div className="theme-header" role="group" aria-label="Theme tokens as CSS">
+        <button type="button" className="theme-header-btn theme-vars-btn" onClick={() => { setMenu(false); setVarsOpen(true); }}>
+          <Icon name="variables" size={13} />
+          Open variables
+        </button>
         {editable && onImportCss && (
           <button type="button" className="theme-header-btn" aria-describedby="theme-import-tip" onClick={() => { setMenu(false); onImportCss(); }}>
             <Icon name="fileDown" size={13} />

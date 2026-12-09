@@ -105,7 +105,7 @@ export function analyzePrototypeFlows(doc: LakarDocument): PrototypeFlowAnalysis
   const resolved = resolveDocument(doc);
   const rIndex = prototypeNodeIndex(resolved);
   const sIndex = prototypeNodeIndex(doc);
-  const boards: PrototypeBoardInfo[] = resolved.pages.flatMap((p) => p.children.map((b) => ({ id: b.id, name: b.name, pageId: p.id, pageName: p.name })));
+  const boards: PrototypeBoardInfo[] = resolved.pages.flatMap((p) => p.children.filter((b) => b.type === 'board').map((b) => ({ id: b.id, name: b.name, pageId: p.id, pageName: p.name })));
   const boardIds = new Set(boards.map((b) => b.id));
   const edges: PrototypeEdge[] = [];
   const dangling: PrototypeFlowAnalysis['dangling'] = [];
@@ -236,6 +236,6 @@ export function matchPrototypeLayers(fromBoard: NodeEntry, toBoard: NodeEntry): 
 
 /** Board ter-resolve ber-id; helper kecil untuk player agar tidak mengulang flatMap. */
 export function resolvedBoard(doc: ResolvedDocument, boardId: string): NodeEntry | undefined {
-  for (const p of doc.pages) for (const b of p.children) if ((b as NodeEntry).id === boardId) return b as NodeEntry;
+  for (const p of doc.pages) for (const b of p.children) if ((b as NodeEntry).id === boardId && b.type === 'board') return b as NodeEntry;
   return undefined;
 }

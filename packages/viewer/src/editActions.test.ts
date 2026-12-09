@@ -255,6 +255,15 @@ describe('nudge, pilih semua, teks', () => {
     expect(textEditPlan('t', 'T', 'Hi', 'Hi')).toBeUndefined();
     expect(textEditPlan('t', 'T', 'Hi', '  \n')).toBeUndefined();
     expect(textEditPlan('t', 'T', 'Hi', 'Hi\nthere')).toEqual({ ops: [{ op: 'update', id: 't', patch: { content: 'Hi\nthere' } }], label: 'Edit text T' });
+    // Nama otomatis (bawaan "Text"/nama = isi lama) ikut isi baru; nama manual dipertahankan.
+    expect(textEditPlan('t', 'Text', 'Text', 'Sign up\nnow')!.ops).toEqual([
+      {
+        op: 'update',
+        id: 't',
+        patch: { content: 'Sign up\nnow', name: 'Sign up' },
+      },
+    ]);
+    expect(textEditPlan('t', 'Hi', 'Hi', 'Hello')!.ops).toEqual([{ op: 'update', id: 't', patch: { content: 'Hello', name: 'Hello' } }]);
     expect(textEditPlan('t', 'x'.repeat(300), 'a', 'b')!.label.length).toBe(200);
   });
   it('normalisasi innerText', () => {
@@ -607,5 +616,192 @@ describe('rotateOps / textStyleOps (paritas Figma)', () => {
     ])).toBeUndefined();
     // Multi-node: satu label gabungan.
     expect(swapFillOps([node, { id: 'r2', name: 'R2', type: 'ellipse', fills: [{ type: 'color', color: '#111' }], stroke: { color: '#222' } }])).toMatchObject({ label: 'Swap fill and stroke on 2 layers' });
+  });
+});
+
+describe('alias shortcut Figma (macOS)', () => {
+  const ev = (
+    code: string,
+    o: Partial<{
+      ctrlKey: boolean;
+      metaKey: boolean;
+      altKey: boolean;
+      shiftKey: boolean;
+    }> = {},
+  ) => ({
+    key: '',
+    code,
+    ctrlKey: false,
+    metaKey: false,
+    altKey: false,
+    shiftKey: false,
+    ...o,
+  });
+  it('⌥⌘] / ⌥⌘[ = paling depan / paling belakang (Ctrl+Alt di Windows juga)', () => {
+    expect(shortcutAction(ev('BracketRight', { metaKey: true, altKey: true }))).toEqual({ action: 'front' });
+    expect(shortcutAction(ev('BracketLeft', { metaKey: true, altKey: true }))).toEqual({ action: 'back' });
+    expect(shortcutAction(ev('BracketRight', { ctrlKey: true, altKey: true }))).toEqual({ action: 'front' });
+  });
+  it('⌃⌥H / ⌃⌥V = distribusi di macOS; di Windows Ctrl+Alt+V tetap paste properties', () => {
+    expect(
+      shortcutAction(ev('KeyH', { ctrlKey: true, altKey: true }), {
+        mac: true,
+      }),
+    ).toEqual({ action: 'distribute-h' });
+    expect(
+      shortcutAction(ev('KeyV', { ctrlKey: true, altKey: true }), {
+        mac: true,
+      }),
+    ).toEqual({ action: 'distribute-v' });
+    expect(
+      shortcutAction(ev('KeyV', { ctrlKey: true, altKey: true }), {
+        mac: false,
+      }),
+    ).toEqual({ pasteProps: true });
+    expect(
+      shortcutAction(ev('KeyV', { metaKey: true, altKey: true }), {
+        mac: true,
+      }),
+    ).toEqual({ pasteProps: true });
+  });
+});
+
+describe('Group / Frame / Auto layout di kanvas (node bebas v20, paritas Figma)', () => {
+  /** Tiga rect bebas di halaman berjajar horizontal dengan celah 20 dan 30 (urutan dokumen sengaja acak). */
+  const freeScene = (): GeoNode[] => [
+    node('P', { x: 1130, y: 200, w: 40, h: 40 }, { absolute: true, x: 1130, y: 200 }),
+    node('N', { x: 1000, y: 210, w: 50, h: 20 }, { absolute: true, x: 1000, y: 210 }),
+    node('O', { x: 1070, y: 205, w: 30, h: 30 }, { absolute: true, x: 1070, y: 205 }),
+  ];
+
+  it('Shift+A pada shape bebas → frame auto layout bebas di halaman: arah row, gap rata-rata, urut posisi, hug', () => {
+    const p = planAction('auto-layout', freeScene(), ['P', 'N', 'O'], 'Page0001');
+    expect(p && 'ops' in p && p.ops).toEqual([
+      {
+        op: 'add',
+        parentId: 'Page0001',
+        node: {
+          type: 'frame',
+          name: 'Auto layout',
+          layout: 'row',
+          gap: 25,
+          position: 'absolute',
+          x: 1000,
+          y: 200,
+        },
+        ref: 'group',
+      },
+      { op: 'move', id: 'N', parentId: '@group' },
+      { op: 'update', id: 'N', patch: { position: null, x: null, y: null } },
+      { op: 'move', id: 'O', parentId: '@group' },
+      { op: 'update', id: 'O', patch: { position: null, x: null, y: null } },
+      { op: 'move', id: 'P', parentId: '@group' },
+      { op: 'update', id: 'P', patch: { position: null, x: null, y: null } },
+      { op: 'move', id: '@group', parentId: 'Page0001', index: 0 },
+    ]);
+    expect(p && 'select' in p && p.select).toEqual({ refs: ['group'] });
+  });
+
+  it('susunan vertikal → column; satu shape → dibungkus tanpa gap', () => {
+    const v = [node('T', { x: 0, y: 0, w: 100, h: 20 }, { absolute: true }), node('U', { x: 0, y: 36, w: 100, h: 20 }, { absolute: true, y: 36 })];
+    const p = planAction('auto-layout', v, ['U', 'T']);
+    expect(p && 'ops' in p && p.ops[0]).toEqual({
+      op: 'add',
+      parentId: null,
+      node: {
+        type: 'frame',
+        name: 'Auto layout',
+        layout: 'column',
+        gap: 16,
+        position: 'absolute',
+        x: 0,
+        y: 0,
+      },
+      ref: 'group',
+    });
+    expect(p && 'ops' in p && (p.ops[1] as { id: string }).id).toBe('T');
+    const one = planAction('auto-layout', v, ['T'], 'Pg');
+    expect(one && 'ops' in one && one.ops[0]).toEqual({
+      op: 'add',
+      parentId: 'Pg',
+      node: {
+        type: 'frame',
+        name: 'Auto layout',
+        layout: 'row',
+        position: 'absolute',
+        x: 0,
+        y: 0,
+      },
+      ref: 'group',
+    });
+  });
+
+  it('Group shape bebas → frame bebas berukuran union, anak absolut relatif frame; campuran halaman+board ditolak', () => {
+    const p = planAction('group', freeScene(), ['N', 'O'], 'Pg');
+    expect(p && 'ops' in p && p.ops[0]).toEqual({
+      op: 'add',
+      parentId: 'Pg',
+      node: {
+        type: 'frame',
+        name: 'Group',
+        layout: 'none',
+        width: 100,
+        height: 30,
+        position: 'absolute',
+        x: 1000,
+        y: 205,
+      },
+      ref: 'group',
+    });
+    expect(p && 'ops' in p && p.ops).toContainEqual({
+      op: 'update',
+      id: 'N',
+      patch: { position: 'absolute', x: 0, y: 5 },
+    });
+    const mixed = [...scene(), ...freeScene()];
+    expect(planAction('group', mixed, ['A', 'N'], 'Pg')).toEqual({
+      error: 'Select layers in the same parent to group',
+    });
+  });
+});
+
+describe('duplikat menomori ulang nama bawaan (paritas Figma)', () => {
+  it('"Frame 1" → "Frame 2" (dan seterusnya); nama manual tetap', async () => {
+    const { layerNamer } = await import('./layerNames.js');
+    const n = (id: string, name: string): GeoNode => ({
+      id,
+      type: 'frame',
+      name,
+      box: { x: 0, y: 0, w: 10, h: 10 },
+      parentId: 'B',
+      absolute: true,
+      x: 0,
+      y: 0,
+      layout: 'none',
+      children: [],
+    });
+    const board: GeoNode = {
+      id: 'B',
+      type: 'board',
+      name: 'B',
+      box: { x: 0, y: 0, w: 100, h: 100 },
+      parentId: undefined,
+      absolute: true,
+      x: 0,
+      y: 0,
+      layout: 'column',
+      children: [n('F1', 'Frame 1'), n('H', 'Hero')],
+    };
+    board.children.forEach((c) => ((c as { parentId?: string }).parentId = 'B'));
+    const doc = {
+      pages: [
+        {
+          children: [{ name: 'B', children: [{ name: 'Frame 1' }, { name: 'Hero' }] }],
+        },
+      ],
+    };
+    const plan = planAction('duplicate', [board], ['F1', 'H'], undefined, layerNamer(doc));
+    if (!plan || !('ops' in plan)) throw new Error('tanpa plan');
+    expect(plan.ops.map((o) => (o as { patch?: { name?: string } }).patch?.name)).toEqual(['Frame 2', undefined]);
   });
 });

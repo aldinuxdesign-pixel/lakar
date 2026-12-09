@@ -169,7 +169,7 @@ export function setEditMotionSuppressed(suppressed: boolean): void {
   syncMotionPause();
 }
 
-function animatedNodes(board: ResolvedBoardNode): Array<[string, string[]]> {
+function animatedNodes(board: ResolvedBoardNode | ResolvedChildNode): Array<[string, string[]]> {
   const out: Array<[string, string[]]> = [];
   const walk = (n: ResolvedBoardNode | ResolvedChildNode) => {
     const triggers = (n.animations ?? []).map((a) => a.trigger ?? 'load');

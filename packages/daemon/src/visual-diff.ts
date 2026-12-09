@@ -19,6 +19,7 @@ import { locateNode } from './inspect.js';
 import { decodePng, encodePng, type DecodedPng } from './png.js';
 import { NO_ACTIVE_DOC_HINT, type Session } from './sessions.js';
 import type { DocStore } from './store.js';
+import { boardLike } from './free-nodes.js';
 
 /** Ambang beda warna pixelmatch (0–1, jarak OKLab HyAB); default pustaka. Piksel antialiasing tidak dihitung. */
 export const DIFF_THRESHOLD = 0.1;
@@ -572,7 +573,7 @@ export function registerVisualDiffRoutes(app: FastifyInstance, { docs, store, re
       assertIcons(board);
       const [png, measure] = await Promise.all([
         render.screenshot(doc, board.id),
-        render.measure(doc, board.id, { allowGlyphs: glyphScan(board).allowGlyphs }),
+        render.measure(doc, board.id, { allowGlyphs: glyphScan(boardLike(board)).allowGlyphs }),
       ]);
       return { raster: decodePng(png), measure, board };
     };

@@ -3,9 +3,11 @@
 
 export type BreakpointStructureIssue = { path: (string | number)[]; message: string };
 
+/** Anak halaman (v20: board atau node bebas); hanya `type:'board'` yang ikut aturan breakpoint. */
 type BoardLike = {
   id: string;
-  width: number;
+  type?: string;
+  width?: unknown;
   children?: readonly unknown[];
   breakpoint?: { baseId: string } | undefined;
 };
@@ -15,7 +17,7 @@ export const BREAKPOINTS_PER_BASE_MAX = 8;
 
 /** Dokumen punya minimal satu breakpoint board? */
 export function hasBreakpoints(doc: { pages: readonly { children: readonly BoardLike[] }[] }): boolean {
-  return doc.pages.some((p) => p.children.some((b) => b.breakpoint !== undefined));
+  return doc.pages.some((p) => p.children.some((b) => b.type === 'board' && b.breakpoint !== undefined));
 }
 
 /**
@@ -30,15 +32,15 @@ export function breakpointIssues(doc: { pages: readonly { children: readonly Boa
     const byId = new Map(boards.map((b) => [b.id, b] as const));
     const perBase = new Map<string, BoardLike[]>();
     for (const b of boards) {
-      if (!b.breakpoint) continue;
+      if (b.type !== 'board' || !b.breakpoint) continue;
       (perBase.get(b.breakpoint.baseId) ?? perBase.set(b.breakpoint.baseId, []).get(b.breakpoint.baseId)!).push(b);
     }
     boards.forEach((b, bi) => {
-      const bp = b.breakpoint;
+      const bp = b.type === 'board' ? b.breakpoint : undefined;
       if (!bp) return;
       const at = (key: string) => ['pages', pi, 'children', bi, 'breakpoint', key];
       const base = byId.get(bp.baseId);
-      if (!base) {
+      if (!base || base.type !== 'board') {
         out.push({ path: at('baseId'), message: `base board ${bp.baseId} tidak ada di halaman yang sama` });
       } else if (base.breakpoint) {
         out.push({ path: at('baseId'), message: `base breakpoint harus board biasa, bukan breakpoint ${bp.baseId}` });
@@ -56,7 +58,7 @@ export function breakpointIssues(doc: { pages: readonly { children: readonly Boa
       if (list.length > BREAKPOINTS_PER_BASE_MAX) {
         out.push({ path: ['pages', pi, 'children'], message: `base ${baseId} punya ${list.length} breakpoint; maksimum ${BREAKPOINTS_PER_BASE_MAX}` });
       }
-      const widths = new Map<number, string>();
+      const widths = new Map<unknown, string>();
       for (const b of list) {
         const first = widths.get(b.width);
         if (first) out.push({ path: ['pages', pi, 'children', boards.indexOf(b), 'width'], message: `breakpoint ${b.id} dan ${first} sama-sama width ${b.width} untuk base ${baseId}` });

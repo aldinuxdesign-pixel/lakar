@@ -58,7 +58,8 @@ function resolvedIndex(doc: LakarDocument): Map<string, ResolvedChildNode> {
       if (n.type === 'frame') walk(n.children);
     }
   };
-  for (const p of resolveDocument(doc).pages) for (const b of p.children) walk(b.children);
+  // Node bebas (v20) di halaman ikut terindeks seperti anak board.
+  for (const p of resolveDocument(doc).pages) for (const b of p.children) walk(b.type === 'board' ? b.children : [b]);
   return out;
 }
 

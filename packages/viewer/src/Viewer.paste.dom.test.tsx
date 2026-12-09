@@ -25,7 +25,7 @@ function daemon(report: PasteReport) {
 function paste(data: { html?: string; text?: string }) {
   const ev = new Event('paste', { bubbles: true, cancelable: true });
   Object.defineProperty(ev, 'clipboardData', {
-    value: { files: [], getData: (t: string) => (t === 'text/html' ? (data.html ?? '') : t === 'text/plain' ? (data.text ?? '') : '') },
+    value: { files: [], getData: (t: string) =>t === 'text/html' ? (data.html ?? '') : t === 'text/plain' ? (data.text ?? '') : '' },
   });
   act(() => {
     document.body.dispatchEvent(ev);
@@ -62,6 +62,24 @@ describe('Viewer — paste', () => {
     await waitFor(() => expect(layer(PASTED.id)).toHaveAttribute('aria-selected', 'true'));
     // Pasted Tag (desain rkIyP) di bawah node baru selama terpilih.
     expect(await screen.findByText('Pasted · Pricing')).toBeInTheDocument();
+  });
+
+  it('baris layer hasil paste digulir ke tampilan begitu muncul di dokumen yang dimuat ulang (sidebar kiri fokus)', async () => {
+    const scrolled: string[] = [];
+    const orig = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = function (this: Element) {
+      const id = this.getAttribute('data-layer');
+      if (id) scrolled.push(id);
+    };
+    try {
+      const v = await openViewer(HTML_REPORT);
+      await v.user.click(layer(CARD)!);
+      paste({ html: '<section><h1>Pricing</h1></section>', text: 'Pricing' });
+      await waitFor(() => expect(layer(PASTED.id)).toHaveAttribute('aria-selected', 'true'));
+      await waitFor(() => expect(scrolled).toContain(PASTED.id));
+    } finally {
+      Element.prototype.scrollIntoView = orig;
+    }
   });
 
   it('SVG: toast dengan Undo paste dan Details (tanpa kind di body)', async () => {
@@ -114,5 +132,47 @@ describe('Viewer — paste', () => {
     const ev = paste({ text: 'hello' });
     expect(ev.defaultPrevented).toBe(false);
     expect(v.daemon.find('POST', `/viewer/docs/${SLUG}/paste`)).toHaveLength(0);
+  });
+});
+
+describe('Viewer — paste gambar raster (paritas Figma)', () => {
+  it('Ctrl+V PNG tanpa seleksi → unggah aset lalu execute add gambar ke board, terpusat', async () => {
+    const d = dom().daemon;
+    d.on('GET', `/viewer/docs/${SLUG}`, () => ({ doc: makeDoc(1) }));
+    d.on('GET', `/viewer/docs/${SLUG}/history`, () => ({ entries: [] }));
+    d.on('POST', '/sessions', () => ({ sessionId: 'sess-1' }));
+    d.on('POST', '/docs/open', () => ({ rev: 1 }));
+    d.on('POST', '/viewer/assets', () => ({
+      assetId: 'a'.repeat(64),
+      mime: 'image/png',
+      width: 200,
+      height: 100,
+    }));
+    d.on('POST', '/execute', () => ({
+      rev: 2,
+      created: [{ id: 'Img00001', name: 'Shot' }],
+      inverse: [],
+      refs: {},
+    }));
+    renderUi(<Viewer slug={SLUG} />);
+    await waitFor(() => expect(layer(BOARD)).not.toBeNull());
+    const file = new File([new Uint8Array([137, 80, 78, 71])], 'Shot.png', {
+      type: 'image/png',
+    });
+    const ev = new Event('paste', { bubbles: true, cancelable: true });
+    Object.defineProperty(ev, 'clipboardData', {
+      value: { files: [file], types: ['Files'], getData: () => '' },
+    });
+    act(() => {
+      document.body.dispatchEvent(ev);
+    });
+    expect(ev.defaultPrevented).toBe(true);
+    await waitFor(() => expect(d.find('POST', '/execute')).toHaveLength(1));
+    expect(d.find('POST', '/viewer/assets')).toHaveLength(1);
+    const code = (d.find('POST', '/execute')[0]!.body as { code: string }).code;
+    expect(code).toContain(`add("${BOARD}"`);
+    expect(code).toContain('"name":"Shot"');
+    expect(code).toContain('"assetId":"' + 'a'.repeat(64) + '"');
+    expect(code).toContain('"width":200');
   });
 });

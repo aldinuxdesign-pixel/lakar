@@ -6,7 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { SESSION_HEADER, type LakarDocument } from '@lakar/schema';
+import { SESSION_HEADER, type BoardNode, type LakarDocument } from '@lakar/schema';
 import { buildServer, loadConfig, TOOL_ROUTES } from './index.js';
 import { NetError } from './photos/net.js';
 import type { HtmlSnapshot } from './paste/html-page.js';
@@ -91,7 +91,7 @@ describe('POST /viewer/docs/:slug/import-url', () => {
     try {
       const slug = await t.create('Impor Satu');
       const before = await t.doc(slug);
-      const firstBoard = before.pages[0]!.children[0]!;
+      const firstBoard = before.pages[0]!.children[0]! as BoardNode;
       const r = await t.post(`/viewer/docs/${slug}/import-url`, { url: 'https://example.com/', width: 768 });
       expect(r.statusCode, r.body).toBe(200);
       const data = r.json().data;
