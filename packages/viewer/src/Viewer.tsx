@@ -1441,6 +1441,19 @@ export function Viewer({ slug }: { slug: string }) {
   const movePage = useCallback((id: string, to: number) => void pageWrite(api.movePage(slug, id, to)), [slug, pageWrite]);
   const deletePage = useCallback((id: string) => pageWrite(api.deletePage(slug, id)), [slug, pageWrite]);
   /** Rename inline layer (Ctrl/⌘+R di pohon Layers): satu op `update` nama; nama sama/kosong → tanpa tulis. */
+  /** Tombol mata/gembok baris Layers: toggle hidden/locked satu node tersimpan (false = kunci dihapus). */
+  const toggleLayerState = useCallback(
+    (id: string, kind: 'hide' | 'lock') => {
+      const d = docRef.current;
+      const n = d ? (findNode(d, id) as { name?: string; hidden?: boolean; locked?: boolean } | undefined) : undefined;
+      if (!n || !editableRef.current || editing.current > 0) return;
+      const key = kind === 'hide' ? 'hidden' : 'locked';
+      const on = n[key] === true;
+      const verb = kind === 'hide' ? (on ? 'Show' : 'Hide') : on ? 'Unlock' : 'Lock';
+      void applyEdit([{ op: 'update', id, patch: { [key]: on ? null : true } }], `${verb} ${n.name ?? 'layer'}`);
+    },
+    [applyEdit],
+  );
   const renameLayer = useCallback(
     (id: string, name: string) => {
       const d = docRef.current;
@@ -1723,6 +1736,17 @@ export function Viewer({ slug }: { slug: string }) {
     }
     return undefined;
   }, []);
+  /** Paste dari menu klik kanan: clipboard OS dibaca lalu ditempel seperti Ctrl/⌘+V. */
+  const pasteFromMenu = useCallback(async () => {
+    const pick = await readClipboardPick();
+    if (!pick) {
+      setToast('Nothing to paste.');
+      return;
+    }
+    const content = 'text' in pick ? pick.text : 'html' in pick ? pick.html : 'figma' in pick ? pick.figma : 'pen' in pick ? pick.pen : pick.lakar;
+    const kind = 'lakar' in pick ? 'lakar' : 'pen' in pick ? 'pen' : 'figma' in pick ? 'figma' : 'html' in pick ? 'html' : 'svg';
+    pasteContent(content, kind);
+  }, [readClipboardPick, pasteContent, setToast]);
   /**
    * Ctrl/⌘+Shift+V (paste over) dan Ctrl/⌘+Shift+R (paste to replace), paritas Figma:
    * - over: isi clipboard ditempel di parent seleksi primer, dipusatkan pada bbox seleksi
@@ -2584,7 +2608,7 @@ export function Viewer({ slug }: { slug: string }) {
             </span>
             <AddLayerButton disabled={!editable} disabledReason={preview ? 'Not available while previewing a version' : 'lakard is offline'} hasBoard={realBoards.length > 0} onPick={onMenuInsert} onImportUrl={() => setImportUrlOpen(true)} />
           </div>
-          {pageKids.length === 0 ? <div className="muted-note">No layers yet</div> : <LayerTree key={page?.id} nodes={treeBoards} kinds={components?.kinds} missing={missingMasters} selectedId={selectedId} selectedIds={selection} selectedPath={selectedInfo} index={index} onSelect={select} onToggle={toggleSelect} onMenu={openLayerMenu} marks={preview ? undefined : marks} renaming={renaming} onRename={renameLayer} onRenameEnd={() => setRenaming(undefined)} onStartRename={editable && !preview ? setRenaming : undefined} onHover={setLayerHover} onDropLayer={editable && !preview ? dropLayer : undefined} />}
+          {pageKids.length === 0 ? <div className="muted-note">No layers yet</div> : <LayerTree key={page?.id} nodes={treeBoards} kinds={components?.kinds} missing={missingMasters} selectedId={selectedId} selectedIds={selection} selectedPath={selectedInfo} index={index} onSelect={select} onToggle={toggleSelect} onMenu={openLayerMenu} marks={preview ? undefined : marks} renaming={renaming} onRename={renameLayer} onRenameEnd={() => setRenaming(undefined)} onStartRename={editable && !preview ? setRenaming : undefined} onHover={setLayerHover} onDropLayer={editable && !preview ? dropLayer : undefined} onLayerState={editable && !preview ? toggleLayerState : undefined} />}
         </div>
           </>
         )}
@@ -2773,6 +2797,7 @@ export function Viewer({ slug }: { slug: string }) {
           enabled={editable ? actionState(sceneRef.current?.() ?? [], editMenu.ids) : NO_ACTIONS}
           onAction={(a) => runAction(a, editMenu.ids)}
           onClose={() => setEditMenu(undefined)}
+          clipboard={preview ? undefined : { copy: editMenu.ids.length ? () => copySelection(false) : null, paste: editable ? () => void pasteFromMenu() : null }}
           onExportCode={preview ? undefined : editMenu.ids.length === 1 ? () => editMenu.ids[0] !== undefined && openCodeExport(editMenu.ids[0]) : null}
           onSection={
             preview || !editable || !editMenu.ids.some((id) => realBoards.some((b) => b.id === id))
@@ -2851,7 +2876,10 @@ function LayerTree({
   onStartRename,
   onHover,
   onDropLayer,
+  onLayerState,
 }: {
+  /** Tombol mata/gembok saat hover baris (Figma): toggle hidden/locked node tersimpan. */
+  onLayerState?: ((id: string, kind: 'hide' | 'lock') => void) | undefined;
   /** Dobel-klik nama baris (Figma): mulai rename inline baris itu. */
   onStartRename?: ((id: string) => void) | undefined;
   /** Pointer masuk/keluar baris: layer itu disorot di canvas (undefined = tidak ada). */
@@ -2956,6 +2984,8 @@ function LayerTree({
     const iconClass = `type-icon${kind ? (iconName === 'instance-missing' ? ' missing' : ' component') : ''}`;
     const container = n.type === 'board' || (n.type === 'frame' && kind !== 'instance' && !n.id.includes('/'));
     const drop = dropAt?.id === n.id ? ` drop-${dropAt.zone}` : '';
+    const isHidden = (n as { hidden?: unknown }).hidden === true;
+    const isLocked = (n as { locked?: unknown }).locked === true;
     rows.push(
       <div
         key={n.id}
@@ -2964,7 +2994,7 @@ function LayerTree({
         aria-selected={selected}
         aria-expanded={kids.length ? isOpen : undefined}
         tabIndex={0}
-        className={`layer-row${selected ? ' selected' : ''}${n.type === 'board' ? ' top' : ''}${markClass}${drop}${dragging?.id === n.id ? ' dragging' : ''}`}
+        className={`layer-row${selected ? ' selected' : ''}${n.type === 'board' ? ' top' : ''}${markClass}${drop}${dragging?.id === n.id ? ' dragging' : ''}${isHidden ? ' is-hidden' : ''}${isLocked ? ' is-locked' : ''}`}
         style={{ paddingLeft: 8 + depth * 16 }}
         draggable={onDropLayer !== undefined && draggableLayer(n.id) && renaming !== n.id}
         onDragStart={(e) => {
@@ -3055,6 +3085,16 @@ function LayerTree({
         {typeof tag === 'string' && tag !== '' && <span className="layer-tag">{`<${tag}>`}</span>}
         {/* Kunci per execute: execute berikutnya pada node yang sama memutar ulang pudar titik. */}
         {(mark === 'agent' || mark === 'changed') && <i key={m?.key ?? mark} className="layer-agent-dot" aria-hidden="true" />}
+        {onLayerState && n.type !== 'board' && !n.id.includes('/') && (
+          <span className="layer-state">
+            <button type="button" className={`layer-state-btn${isLocked ? ' on' : ''}`} aria-label={isLocked ? `Unlock ${n.name}` : `Lock ${n.name}`} title={isLocked ? 'Unlock' : 'Lock'} onClick={(e) => (e.stopPropagation(), onLayerState(n.id, 'lock'))}>
+              <Icon name={isLocked ? 'lock' : 'unlock'} size={13} />
+            </button>
+            <button type="button" className={`layer-state-btn${isHidden ? ' on' : ''}`} aria-label={isHidden ? `Show ${n.name}` : `Hide ${n.name}`} title={isHidden ? 'Show' : 'Hide'} onClick={(e) => (e.stopPropagation(), onLayerState(n.id, 'hide'))}>
+              <Icon name={isHidden ? 'eyeOff' : 'eye'} size={13} />
+            </button>
+          </span>
+        )}
       </div>,
     );
     if (isOpen) for (const c of kids) walk(c, depth + 1);

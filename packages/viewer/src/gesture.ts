@@ -28,7 +28,15 @@ export type GeoNode = {
   component?: 'master' | 'instance' | undefined;
   /** Ukuran tersimpan `fill` per sumbu: dibekukan ke ukuran terukur saat node jadi node bebas (tanpa parent). */
   fill?: { w: boolean; h: boolean } | undefined;
+  /** Status layer tersimpan (v20): tersembunyi/terkunci dilewati hit-test kanvas; flip untuk toggle. */
+  hidden?: boolean | undefined;
+  locked?: boolean | undefined;
+  flipX?: boolean | undefined;
+  flipY?: boolean | undefined;
 };
+
+/** Tidak bisa dipilih di kanvas (Figma): tersembunyi atau terkunci — beserta turunannya. */
+export const isUnpickable = (n: GeoNode): boolean => n.hidden === true || n.locked === true;
 
 /** Akar halaman: board atau node bebas (v20) — posisinya koordinat halaman, tanpa parent. */
 export const isPageRoot = (n: GeoNode): boolean => n.parentId === undefined;
@@ -72,7 +80,7 @@ export function indexGeo(roots: readonly GeoNode[]): Map<string, GeoNode> {
  */
 export function hitPath(boards: readonly GeoNode[], p: Point): GeoNode[] {
   const top = (list: readonly GeoNode[]) => {
-    for (let i = list.length - 1; i >= 0; i--) if (containsPoint(list[i]!.box, p)) return list[i];
+    for (let i = list.length - 1; i >= 0; i--) if (!isUnpickable(list[i]!) && containsPoint(list[i]!.box, p)) return list[i];
     return undefined;
   };
   const path: GeoNode[] = [];
@@ -115,7 +123,7 @@ export const toggleSelection = (sel: readonly string[], id: string): string[] =>
 export function marqueeSelect(candidates: readonly GeoNode[], rect: Box): string[] {
   const out: string[] = [];
   for (const c of candidates) {
-    if (!intersects(c.box, rect)) continue;
+    if (isUnpickable(c) || !intersects(c.box, rect)) continue;
     if (c.children.length && !isLockedContainer(c) && containsBox(c.box, rect)) out.push(...marqueeSelect(c.children, rect));
     else out.push(c.id);
   }
@@ -251,7 +259,7 @@ export function reorderTarget(container: GeoNode, dragged: GeoNode, p: Point): R
 export function marqueeNested(candidates: readonly GeoNode[], rect: Box): string[] {
   const out: string[] = [];
   for (const c of candidates) {
-    if (!intersects(c.box, rect)) continue;
+    if (isUnpickable(c) || !intersects(c.box, rect)) continue;
     // Kontainer bebas: pilih anak-anak terdalam yang beririsan; kalau tidak ada yang beririsan, kontainer
     // ini sendirilah node terdalam yang kena rect.
     if (c.children.length && !isLockedContainer(c)) {

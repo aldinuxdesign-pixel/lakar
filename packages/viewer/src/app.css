@@ -13535,3 +13535,39 @@ button.panel-tab:hover {
 .color-picker .color-picker-doc {
   margin: 0 12px;
 }
+/* Mata/gembok baris Layers (paritas Figma): muncul saat hover; tetap tampil bila layer tersembunyi/terkunci. */
+.layer-state {
+  display: flex;
+  gap: 2px;
+  margin-left: auto;
+  flex: none;
+}
+.layer-tag + .layer-state,
+.layer-agent-dot + .layer-state {
+  margin-left: 4px;
+}
+.layer-state-btn {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-muted);
+  visibility: hidden;
+}
+.layer-state-btn:hover {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+.layer-row:hover .layer-state-btn,
+.layer-state-btn.on,
+.layer-state-btn:focus-visible {
+  visibility: visible;
+}
+.layer-row.is-hidden > .layer-label,
+.layer-row.is-hidden > .type-icon {
+  opacity: 0.45;
+}

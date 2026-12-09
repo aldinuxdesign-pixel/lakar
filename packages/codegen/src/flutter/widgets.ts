@@ -303,6 +303,10 @@ function effects(ctx: FlutterCtx, n: Record<string, unknown> & { id: string }, w
   }
   if (isNum(n.opacity) && n.opacity < 1) out = call('Opacity', [['opacity', num(n.opacity)], ['child', out]]);
   if (isNum(n.rotation) && n.rotation) out = call('Transform.rotate', [['angle', num((n.rotation * Math.PI) / 180)], ['child', out]]);
+  // Cermin (v20) sesudah rotasi, seperti `scale()` CSS; tersembunyi = Visibility (tidak mengambil ruang layout).
+  if (n.flipX === true || n.flipY === true)
+    out = call('Transform.flip', [...(n.flipX === true ? [['flipX', 'true'] as [string, string]] : []), ...(n.flipY === true ? [['flipY', 'true'] as [string, string]] : []), ['child', out]]);
+  if (n.hidden === true) out = call('Visibility', [['visible', 'false'], ['child', out]]);
   return out;
 }
 

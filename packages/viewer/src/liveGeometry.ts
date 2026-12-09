@@ -106,6 +106,11 @@ function geoChild(
   };
   const fill = fillOf(n as { width?: unknown; height?: unknown });
   if (fill) g.fill = fill;
+  const st = n as { hidden?: unknown; locked?: unknown; flipX?: unknown; flipY?: unknown };
+  if (st.hidden === true) g.hidden = true;
+  if (st.locked === true) g.locked = true;
+  if (st.flipX === true) g.flipX = true;
+  if (st.flipY === true) g.flipY = true;
   // Master/instance dari dokumen tersimpan (epic komponen story 4): akar instance hasil ekspansi bertipe node master.
   const kind = kinds?.get(n.id);
   if (kind) g.component = kind;

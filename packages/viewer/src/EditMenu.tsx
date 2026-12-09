@@ -38,6 +38,10 @@ export const ACTION_META: Record<EditAction, { label: string; icon: IconName; sh
   'distribute-v': { label: 'Distribute vertically', icon: 'distributeY', hint: alt('V', true) },
   'create-component': { label: 'Create component', icon: 'component', shortcut: IS_MAC ? '⌥⌘K' : 'Ctrl+Alt+K', component: true },
   detach: { label: 'Detach instance', icon: 'unlink', shortcut: IS_MAC ? '⌥⌘B' : 'Ctrl+Alt+B' },
+  hide: { label: 'Show/Hide', icon: 'eyeOff', shortcut: mod('H', true) },
+  lock: { label: 'Lock/Unlock', icon: 'lock', shortcut: mod('L', true) },
+  'flip-h': { label: 'Flip horizontal', icon: 'flipHorizontal', shortcut: '⇧H' },
+  'flip-v': { label: 'Flip vertical', icon: 'flipVertical', shortcut: '⇧V' },
 };
 
 /** Tooltip tombol: label + shortcut/hint. */
@@ -61,6 +65,10 @@ const MAIN: Entry[] = [
   { action: 'duplicate', separator: true },
   { action: 'copy-png' },
   { action: 'delete' },
+  { action: 'hide', separator: true },
+  { action: 'lock' },
+  { action: 'flip-h' },
+  { action: 'flip-v' },
   { action: 'forward', separator: true },
   { action: 'backward' },
   { action: 'front' },
@@ -87,6 +95,7 @@ export function EditMenu({
   onClose,
   onExportCode,
   onSection,
+  clipboard,
 }: {
   x: number;
   y: number;
@@ -97,6 +106,8 @@ export function EditMenu({
   onExportCode?: (() => void) | null | undefined;
   /** Section board (spec-section-groups): nama section bersama board terpilih (null = campuran/tanpa) + setter. */
   onSection?: { current: string | null; set: (name: string | null) => void } | undefined;
+  /** Copy/Paste di kepala menu (paritas Figma). `copy` null = nonaktif (tanpa seleksi). */
+  clipboard?: { copy: (() => void) | null; paste: (() => void) | null } | undefined;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const subRef = useRef<HTMLDivElement>(null);
@@ -188,7 +199,26 @@ export function EditMenu({
       }}
     >
       <div ref={ref} className="menu edit-menu" role="menu" tabIndex={-1} aria-label="Layer actions" style={pos} onKeyDown={(e) => nav(e, ref.current, false)}>
-        {MAIN.map((en) => {
+        {clipboard && (
+          <>
+            <div className="menu-group" role="none">
+              <button type="button" role="menuitem" className="menu-item" disabled={!clipboard.copy} onMouseEnter={() => setSub(undefined)} onClick={() => (onClose(), clipboard.copy?.())}>
+                <Icon name="copy" size={15} />
+                <span className="menu-label">Copy</span>
+                <span className="menu-shortcut" aria-hidden="true">{mod('C')}</span>
+              </button>
+            </div>
+            <div className="menu-group" role="none">
+              <button type="button" role="menuitem" className="menu-item" disabled={!clipboard.paste} onMouseEnter={() => setSub(undefined)} onClick={() => (onClose(), clipboard.paste?.())}>
+                <Icon name="clipboardPaste" size={15} />
+                <span className="menu-label">Paste</span>
+                <span className="menu-shortcut" aria-hidden="true">{mod('V')}</span>
+              </button>
+            </div>
+          </>
+        )}
+        {MAIN.map((en, i) => {
+          if (clipboard && i === 0 && 'action' in en && !(en.optional && !enabled[en.action])) return item(en.action, true);
           if ('action' in en) return en.optional && !enabled[en.action] ? null : item(en.action, en.separator);
           const s = SUB[en.submenu];
           const can = s.items.some((it) => enabled[it.action]);
