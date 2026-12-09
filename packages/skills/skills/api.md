@@ -8,7 +8,7 @@ Referensi lengkap fungsi global di snippet `execute` (sandbox QuickJS sinkron). 
 
 `add(parentId: string | null, node: {type: 'board'|'frame'|'text'|'rect'|'ellipse'|'path'|'icon'|'instance', name, ...}): string`
 
-Tambah node ke board/frame parentId (null = halaman aktif sesi — default halaman pertama; khusus board). Katalog tertutup: board, frame, text, rect, ellipse, path, icon, instance (bagian Komponen). parentId '<instanceId>/<idFrameSlot>' mengisi slot instance. Anak ditambahkan satu per satu (tanpa children bersarang). Mengembalikan ID 8 karakter secara sinkron. Icon: {type:'icon', lib:'lucide'|'simple-icons', icon:<nama kanonik>, size, color?, strokeWidth?, filled?}; alias dikonversi ke nama kanonik (lucide 'home' → 'house'), name default 'Icon / <lib> / <icon>', version diisi otomatis (jangan dikirim); nama tidak dikenal → ICON_UNKNOWN + 3 saran (cari dengan iconSearch).
+Tambah node ke board/frame parentId (null = halaman aktif sesi — default halaman pertama: board, atau node bebas di kanvas di luar board dengan x/y koordinat halaman, tanpa ukuran fill/constraints). Katalog tertutup: board, frame, text, rect, ellipse, path, icon, instance (bagian Komponen). parentId '<instanceId>/<idFrameSlot>' mengisi slot instance. Anak ditambahkan satu per satu (tanpa children bersarang). Mengembalikan ID 8 karakter secara sinkron. Icon: {type:'icon', lib:'lucide'|'simple-icons', icon:<nama kanonik>, size, color?, strokeWidth?, filled?}; alias dikonversi ke nama kanonik (lucide 'home' → 'house'), name default 'Icon / <lib> / <icon>', version diisi otomatis (jangan dikirim); nama tidak dikenal → ICON_UNKNOWN + 3 saran (cari dengan iconSearch).
 
 - Mengembalikan: ID node baru (string 8 karakter)
 - Error: SCHEMA_INVALID, NOT_FOUND, ICON_UNKNOWN

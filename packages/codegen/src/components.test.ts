@@ -1,7 +1,7 @@
 // Tes unit komponen di codegen (spec kode-3): master → komponen React, instance → pemakaian, selisih akar per
 // keluarga shorthand, varian prop, dan jalur inline. Murni, tanpa IO; korpus + typecheck ada di tests/codegen.test.ts.
 import { describe, expect, it } from 'vitest';
-import { SCHEMA_VERSION, type LakarDocument } from '@lakar/schema';
+import { SCHEMA_VERSION, type BoardNode, type LakarDocument } from '@lakar/schema';
 import { applySite, buildTree, evalNodes, exportModel, family, generateCode, sameTree, siteDiff, type CodeElement } from './index.js';
 import { condExpr, fixed, lookupExpr, type Driver, type Varying } from './jsx.js';
 
@@ -157,7 +157,7 @@ describe('generateCode dengan komponen', () => {
       inst('Inst0002', { props: { shown: false } }),
     ]);
     // Tambah rect ikon ke master.
-    const master = (d.pages[0]!.children[0]!.children[0] as { children: AnyNode[] }).children;
+    const master = ((d.pages[0]!.children[0] as BoardNode).children[0] as { children: AnyNode[] }).children;
     master.push({ type: 'rect', id: 'Rect0001', name: 'Dot', width: 8, height: 8, fills: [{ type: 'solid', color: '#FFFFFF' }] });
     const comp = file(d, 'components/Button.tsx');
     expect(comp).toContain('tone?: "start" | "center";');

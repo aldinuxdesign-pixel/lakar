@@ -30,7 +30,9 @@ import {
   type DocOp,
   type IconGlyph,
   type LakarDocument,
+  pageBoards,
 } from '@lakar/schema';
+import { freeNodesField } from './free-nodes.js';
 import { RETIRED_SKILLS, SKILL_NAMES, SKILLS_DIR, listSkills, readSkill } from '@lakar/skills';
 import { z } from 'zod';
 import { CLUSTERS_HINT, ClustersBody, SCOPE_HINT, ScopeBody, analyzeClusters, analyzeColors, analyzeTypography, requireBoard } from './analyze.js';
@@ -329,7 +331,7 @@ export class DocTransport {
     const stored = this.#doc();
     const resolved = resolveDocument(stored);
     const boards = resolved.pages.flatMap((p) =>
-      p.children.map((b) => ({
+      pageBoards(p).map((b) => ({
         id: b.id,
         name: b.name,
         page: p.name,
@@ -345,7 +347,7 @@ export class DocTransport {
         childCount: b.children.length,
       })),
     );
-    return { docId: stored.id, slug, rev: stored.rev, boards };
+    return { docId: stored.id, slug, rev: stored.rev, boards, ...freeNodesField(resolved) };
   }
 
   /** inspect: properti tersimpan + anak sampai depth — tanpa `bounds` (butuh render). */

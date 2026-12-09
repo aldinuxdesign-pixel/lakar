@@ -38,14 +38,14 @@ describe('ThemeSection: header + menu aksi', () => {
     t.getByRole('button', { name: /^Color/ });
   });
 
-  it('menu ⋯: Import CSS variables… dan Import DTCG tokens (.json)… memanggil callback masing-masing', async () => {
+  it('menu ⋯: Import CSS variables… dan Import variables (.json)… memanggil callback masing-masing', async () => {
     const t = renderSection();
     await t.user.click(t.getByRole('button', { name: 'Theme actions' }));
     await t.user.click(t.getByRole('menuitem', { name: 'Import CSS variables…' }));
     expect(t.onImportCss).toHaveBeenCalledTimes(1);
     expect(t.onImportDtcg).not.toHaveBeenCalled();
     await t.user.click(t.getByRole('button', { name: 'Theme actions' }));
-    await t.user.click(t.getByRole('menuitem', { name: 'Import DTCG tokens (.json)…' }));
+    await t.user.click(t.getByRole('menuitem', { name: 'Import variables (.json)…' }));
     expect(t.onImportDtcg).toHaveBeenCalledTimes(1);
   });
 

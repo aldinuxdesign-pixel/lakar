@@ -405,3 +405,39 @@ describe('POST /viewer/docs/:slug/paste kind lakar — board jadi sibling halama
     }
   });
 });
+
+describe('paste clipboard Lakar ke halaman (node bebas v20) dan paste di tempat', () => {
+  it('parentId = ID halaman → node bebas di posisi asalnya; titik paste → di titik itu', async () => {
+    const { doc, create, ops, paste } = await setup();
+    const { slug } = await create('free-paste');
+    const d0 = await doc(slug);
+    const pageId = d0.pages[0]!.id;
+    await ops(slug, [{ op: 'add', parentId: pageId, node: { type: 'rect', name: 'Free', position: 'absolute', x: -300, y: 40, width: 80, height: 50 } }]);
+    const d1 = await doc(slug);
+    const free = (d1.pages[0]!.children as unknown as Raw[]).find((c) => c.name === 'Free')!;
+    const r = await paste(slug, pageId, envelope(d1, [free.id]));
+    expect(r.statusCode).toBe(200);
+    const d2 = await doc(slug);
+    const kids = d2.pages[0]!.children as unknown as (Raw & { x?: number; y?: number; position?: string })[];
+    const copy = kids.find((c) => c.name === 'Free' && c.id !== free.id)!;
+    expect(copy).toMatchObject({ position: 'absolute', x: -300, y: 40 });
+    expectUnique(d2);
+    await paste(slug, pageId, envelope(d1, [free.id]), { x: 500, y: 500, center: true });
+    const d3 = await doc(slug);
+    expect((d3.pages[0]!.children as unknown as { name: string; x: number; y: number }[]).filter((c) => c.name === 'Free').map((c) => [c.x, c.y])).toContainEqual([460, 475]);
+  });
+
+  it('salinan absolut yang muat di board ditempel di posisi asalnya (bukan di tengah)', async () => {
+    const { doc, create, ops, paste } = await setup();
+    const { slug } = await create('inplace-paste');
+    const d0 = await doc(slug);
+    const board = d0.pages[0]!.children[0]!.id;
+    await ops(slug, [{ op: 'add', parentId: board, node: { type: 'rect', name: 'R', position: 'absolute', x: 20, y: 30, width: 40, height: 40 } }]);
+    const d1 = await doc(slug);
+    const r0 = stored(d1, (d1.pages[0]!.children[0] as unknown as Raw).children!.find((c: unknown) => (c as { name?: string }).name === 'R')!.id)!;
+    await paste(slug, board, envelope(d1, [r0.id]));
+    const d2 = await doc(slug);
+    const rs = ((d2.pages[0]!.children[0] as unknown as Raw).children as unknown as { name: string; x: number; y: number }[]).filter((c) => c.name === 'R');
+    expect(rs.map((c) => [c.x, c.y])).toEqual([[20, 30], [20, 30]]);
+  });
+});

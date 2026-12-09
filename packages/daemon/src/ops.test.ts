@@ -5,7 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { resolveDocument, type DocOp, type LakarDocument } from '@lakar/schema';
+import { resolveDocument, type BoardNode, type DocOp, type LakarDocument } from '@lakar/schema';
 import { buildServer, loadConfig } from './index.js';
 import type { DocChange } from './events.js';
 
@@ -467,13 +467,13 @@ describe('komponen: execute (agen) + route ops (viewer) dengan invers', () => {
       // Hapus master lewat route: satu rev, instance menjadi node biasa yang tampil sama; inverse mengembalikannya.
       const eff = (d: LakarDocument, id: string): any => node(resolveDocument(d) as unknown as LakarDocument, id);
       const shape = (n: any): any => n && { ...n, id: undefined, children: n.children?.map(shape) };
-      const at = mid.pages[0]!.children.find((x) => x.id === board)!.children.findIndex((x) => x.id === done.refs.i);
+      const at = (mid.pages[0]!.children.find((x) => x.id === board) as BoardNode).children.findIndex((x) => x.id === done.refs.i);
       const looked = shape(eff(mid, done.refs.i!));
       const del = await t.ops(slug, { ops: [{ op: 'remove', id: k }] });
       expect(del.rev).toBe(done.rev + 3);
       const gone = await t.doc(slug);
       expect(JSON.stringify(gone)).not.toContain('"instance"');
-      const detached = gone.pages[0]!.children.find((x) => x.id === board)!.children[at - 1]!;
+      const detached = (gone.pages[0]!.children.find((x) => x.id === board) as BoardNode).children[at - 1]!;
       expect(detached.type).toBe('frame');
       expect(shape(eff(gone, detached.id))).toEqual(looked);
       await t.ops(slug, { ops: del.inverse });

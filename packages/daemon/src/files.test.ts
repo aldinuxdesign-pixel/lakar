@@ -6,7 +6,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createDocument, transact } from '@lakar/core';
-import { LakarError } from '@lakar/schema';
+import { LakarError, type BoardNode } from '@lakar/schema';
 import {
   ASSET_UPLOAD_MAX,
   EXPORT_OUT_OF_TIME_HEADER,
@@ -400,7 +400,7 @@ describe('POST /viewer/docs/:slug/export (aplikasi 2)', () => {
     await writeFile(join(dataDir, 'docs', 'my-landing.lakar.json'), JSON.stringify(committed.doc));
     const boards = committed.doc.pages[0]!.children;
     const boardId = boards[0]!.id;
-    const cardId = (boards[0]!.children ?? [])[0]!.id;
+    const cardId = ((boards[0] as BoardNode).children ?? [])[0]!.id;
     const otherBoardId = boards[1]!.id;
 
     const ok = await post({ boardId, scale: 2, nodeId: cardId });
@@ -781,7 +781,7 @@ describe('POST /viewer/docs/:slug/export-file (seksi Export tab Design)', () => 
     });
     await mkdir(join(dataDir, 'docs'), { recursive: true });
     await writeFile(join(dataDir, 'docs', 'my-landing.lakar.json'), JSON.stringify(committed.doc));
-    const kids = committed.doc.pages[0]!.children[0]!.children!;
+    const kids = (committed.doc.pages[0]!.children[0] as BoardNode).children!;
     return { app, post, outDir, boardId: committed.doc.pages[0]!.children[0]!.id, cardId: kids[0]!.id, iconId: kids[1]!.id };
   }
 
@@ -898,7 +898,7 @@ describe('POST /viewer/docs/:slug/export-download (unduhan browser, spec-viewer-
     });
     await mkdir(join(dataDir, 'docs'), { recursive: true });
     await writeFile(join(dataDir, 'docs', 'my-landing.lakar.json'), JSON.stringify(committed.doc));
-    const kids = committed.doc.pages[0]!.children[0]!.children!;
+    const kids = (committed.doc.pages[0]!.children[0] as BoardNode).children!;
     return { app, post, boardId: committed.doc.pages[0]!.children[0]!.id, cardId: kids[0]!.id, iconId: kids[1]!.id, textId: kids[2]!.id };
   }
 

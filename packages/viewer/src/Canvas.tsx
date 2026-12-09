@@ -23,32 +23,35 @@
 // live: DOM lama tetap tampil sampai mount baru siap.
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type MutableRefObject, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { findBoard } from '@lakar/render';
-import { resolveDocument, type DocOp, type Interaction, type LakarDocument, type ResolvedDocument } from '@lakar/schema';
+import { findRoot, resolveDocument, type DocOp, type Interaction, type LakarDocument, type ResolvedBoardNode, type ResolvedDocument } from '@lakar/schema';
 import { boardDepKeys, boardKeyframeDeps, boardSignature, boardSource, ensureFaces, getPlayMotion, mountLive, RenderDepsCache, setEditMotionSuppressed, setPlayMotion, subscribePlayMotion } from './liveBoard';
 import { api, errorText } from './api';
 import { CommentPin, CommentThreadCard, NewCommentCard, pinPoint, threadLocation, type CanvasComments } from './comments';
 import { SelectionBox, useCanvasEdit } from './canvasEdit';
 import { usePathTools, type PathEditPanel } from './pathTools';
-import { INSERT_KINDS, type BoardPreset, type InsertKind } from './codegen';
+import { INSERT_KINDS, SIZED_INSERT_KINDS, type InsertKind, type InsertSize } from './codegen';
 import type { ToastState } from './AddLayer';
-import { addFromDialog, CustomPresetGroup, CustomSizeDialog, useCustomPresets } from './CustomPresets';
-import { DEVICE_PRESETS } from './devicePresets';
 import { COMPONENT_DRAG_TYPE, exitInstanceSelection, type ComponentInfo } from './componentModel';
 import { ExportButton } from './ExportPopover';
 import { Menu, type Item } from './FileMenu';
 import { hitPath, indexGeo, SECTION_PAD, unionBox, type GeoNode } from './gesture';
 import { useOffline, useRetry } from './hooks';
 import { Icon, type IconName } from './icons';
+import { inkAt } from './autoTextColor';
 import type { AgentPresence, PendingAgent, Rect } from './presence';
 import type { WorkingMark } from './agentWorking';
 import { FadeQueue, followCamera, followWait, generatingBoards, generatingText, regionInView, regionTouchesView, regionVisible, withExiting, type FadePlan, type Shown } from './agentEffects';
 import { animateReveal, applySkeletonStyle, hasNode } from './agentFx';
 import { filledSince, skeletonCss, skeletonEntries } from './skeleton';
-import { pinchCamera, pointerIntent, TAP_SLOP, type Point } from './sheet';
+import { drawBox, pinchCamera, pointerIntent, TAP_SLOP, type DrawBox, type Point } from './sheet';
 import type { Camera } from './viewState';
 
 /** Board kanvas: `height` selalu angka (board `height:'hug'` = tinggi terukur, `hug: true`; boardHeight.ts). */
-export type CanvasBoard = { id: string; name: string; x: number; y: number; width: number; height: number; hug?: true | undefined; section?: string | undefined; breakpoint?: { baseId: string } | undefined };
+/**
+ * Item kanvas: board, atau node bebas (v20; `free` = tipe node) yang memakai pipeline mount/geometri board tetapi
+ * tanpa label/latar board, berukuran isinya (terukur, `onRootSize`), dan bukan target sisip.
+ */
+export type CanvasBoard = { id: string; name: string; x: number; y: number; width: number; height: number; hug?: true | undefined; section?: string | undefined; breakpoint?: { baseId: string } | undefined; free?: string | undefined };
 export type CanvasView = { cam: Camera; w: number; h: number; cursor: Point | undefined };
 export type Highlight = { boardId: string; bounds?: [number, number, number, number] };
 /**
@@ -72,8 +75,11 @@ export type CanvasPreview = {
   onRestore: () => void;
 };
 /** Titik sisip: dalam board (`boardId`, koordinat board) atau di halaman (tanpa board, koordinat halaman). */
-export type InsertPoint = { boardId: string; x: number; y: number } | { boardId?: undefined; x: number; y: number };
+/** Titik sisip (koordinat board, atau halaman tanpa `boardId`); `size` = ukuran hasil drag tool sisip. */
+/** `ink` (alat Text): warna teks kontras terhadap latar yang tampil di titik sisip (latar gelap → putih). */
+export type InsertPoint = ({ boardId: string; x: number; y: number; size?: InsertSize } | { boardId?: undefined; x: number; y: number; size?: InsertSize }) & { ink?: string };
 type Tool = 'select' | 'hand' | 'pen' | 'comment' | InsertKind;
+export type CanvasTool = Tool;
 const isInsertTool = (t: Tool): t is InsertKind => t !== 'select' && t !== 'hand' && t !== 'pen' && t !== 'comment';
 /** Tool sisip, Pen, atau komentar (kursor crosshair; kembali ke Select saat pratinjau/offline atau Escape). */
 const isDrawTool = (t: Tool) => isInsertTool(t) || t === 'pen' || t === 'comment';
@@ -87,6 +93,27 @@ const ZOOM_MIN = 0.05;
 const ZOOM_MAX = 8;
 const FIT_PAD = 56;
 const clampZoom = (z: number) => Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, z));
+/** Kepekaan zoom wheel per piksel deltaY efektif (1% per piksel). */
+const WHEEL_ZOOM_SPEED = 0.01;
+/** |deltaY| sampai nilai ini dipakai apa adanya: pinch trackpad dan scroll pelan tetap halus, mengikuti jari ±1:1. */
+const WHEEL_ZOOM_LINEAR = 6;
+/** Lebar kurva logaritmik di atas WHEEL_ZOOM_LINEAR: makin kecil, makin cepat kurva melandai. */
+const WHEEL_ZOOM_CURVE = 3;
+/** Batas atas |deltaY| efektif per event (±27%), supaya lonjakan delta tidak melompatkan zoom. */
+const WHEEL_ZOOM_MAX_STEP = 24;
+
+/**
+ * deltaY efektif untuk zoom: linear sampai WHEEL_ZOOM_LINEAR, lalu tumbuh logaritmik (turunan tetap kontinu, tanpa
+ * patahan). Scroll pelan → zoom pelan; scroll cepat → zoom lebih cepat tetapi makin landai. Contoh: 4 → 4 (4%),
+ * 10 → 8,5 (9%), 20 → 11,2 (12%), notch mouse 100 → 16,4 (18%), 300 → 19,8 (22%).
+ */
+export const wheelZoomStep = (dy: number) => {
+  const a = Math.abs(dy);
+  const s = a <= WHEEL_ZOOM_LINEAR ? a : WHEEL_ZOOM_LINEAR + WHEEL_ZOOM_CURVE * Math.log1p((a - WHEEL_ZOOM_LINEAR) / WHEEL_ZOOM_CURVE);
+  return Math.sign(dy) * Math.min(WHEEL_ZOOM_MAX_STEP, s);
+};
+/** Faktor zoom untuk satu event ctrl/⌘ + wheel (atau pinch); deltaY dalam piksel. */
+export const wheelZoomFactor = (dy: number) => Math.exp(-wheelZoomStep(dy) * WHEEL_ZOOM_SPEED);
 
 function fitCamera(boards: CanvasBoard[], w: number, h: number): Camera {
   if (!boards.length || w <= 0 || h <= 0) return { x: FIT_PAD, y: FIT_PAD, z: 1 };
@@ -458,11 +485,14 @@ function BoardImage({
   board,
   previewRev,
   onHugHeight,
+  onRootSize,
 }: {
   slug: string;
   rev: number;
   board: CanvasBoard;
   previewRev?: number | undefined;
+  /** Node bebas: ukuran PNG (skala 1 = px CSS) menjadi kotak item kanvas. */
+  onRootSize?: ((id: string, width: number, height: number) => void) | undefined;
   /** Board `height:'hug'`: tinggi PNG (skala 1 = px CSS) menjadi tinggi board. */
   onHugHeight?: ((boardId: string, height: number) => void) | undefined;
 }) {
@@ -471,6 +501,8 @@ function BoardImage({
   useRetry(() => state.error && setAttempt((a) => a + 1));
   const onHugHeightRef = useRef(onHugHeight);
   onHugHeightRef.current = onHugHeight;
+  const onRootSizeRef = useRef(onRootSize);
+  onRootSizeRef.current = onRootSize;
   const hug = board.hug === true;
   useEffect(() => {
     let live = true;
@@ -480,6 +512,7 @@ function BoardImage({
       (s) => {
         if (!live) return;
         if (hug) onHugHeightRef.current?.(board.id, s.height);
+        if (board.free) onRootSizeRef.current?.(board.id, s.width, s.height);
         setState({ url: s.url });
       },
       (e) => live && setState({ error: errorText(e) }),
@@ -520,10 +553,13 @@ const BoardLive = memo(function BoardLive({
   zoom,
   onMounted,
   onHugHeight,
+  onRootSize,
   generating = false,
 }: {
   live: LiveDoc;
   board: CanvasBoard;
+  /** Node bebas (v20): ukuran isi terukur (lebar, tinggi) — menjadi kotak item kanvas. */
+  onRootSize?: ((id: string, width: number, height: number) => void) | undefined;
   zoom: number;
   /** Board sedang dikerjakan agen (label Generating): placeholder skeleton bershimmer (spec-skeleton-live-build). */
   generating?: boolean;
@@ -543,7 +579,8 @@ const BoardLive = memo(function BoardLive({
   useEffect(() => {
     if (!offline && state.partial) setAttempt((a) => a + 1);
   }, [offline]);
-  const resolved = live.ok ? findBoard(live.doc, board.id) : undefined;
+  // Board atau node bebas (v20): akar halaman ber-id ini.
+  const resolved = live.ok ? (findBoard(live.doc, board.id) ?? (findRoot(live.doc, board.id)?.root as ResolvedBoardNode | undefined)) : undefined;
   // Resolve gagal: pesan error ikut tanda tangan supaya error baru menggantikan yang lama.
   const signature = useMemo(() => (live.ok ? boardSignature(resolved, boardKeyframeDeps(resolved, live.doc.keyframes)) : `error:${live.error}`), [live, resolved]);
   const liveRef = useRef(live);
@@ -558,9 +595,11 @@ const BoardLive = memo(function BoardLive({
       setState({ error: cur.error });
       return;
     }
-    const target = findBoard(cur.doc, board.id);
+    const root = findBoard(cur.doc, board.id) ?? (findRoot(cur.doc, board.id)?.root as ResolvedBoardNode | undefined);
     const el = host.current;
-    if (!target || !el) return;
+    if (!root || !el) return;
+    // Node bebas: penelusur deps/skeleton berbasis board memakai pembungkus semu satu anak.
+    const target = root.type === 'board' ? root : ({ type: 'board', id: root.id, name: root.name, x: 0, y: 0, width: 0, height: 'hug', children: [root] } as unknown as ResolvedBoardNode);
     let current = true;
     (async () => {
       const deps = await liveDeps.ensure(boardDepKeys(target));
@@ -582,6 +621,20 @@ const BoardLive = memo(function BoardLive({
   useEffect(() => {
     host.current?.toggleAttribute('data-generating', generating);
   }, [generating]);
+  // Node bebas: host berukuran isi; lebar+tinggi dilaporkan setelah mount dan setiap kali berubah.
+  const onRootSizeRef = useRef(onRootSize);
+  onRootSizeRef.current = onRootSize;
+  const mountedFree = state.mounted === true && board.free !== undefined;
+  useEffect(() => {
+    const el = host.current;
+    if (!mountedFree || !el) return;
+    const report = () => onRootSizeRef.current?.(board.id, el.offsetWidth, el.offsetHeight);
+    report();
+    if (typeof ResizeObserver !== 'function') return;
+    const ro = new ResizeObserver(report);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [mountedFree, board.id]);
   // Board hug: host bertinggi auto (isi shadow root); tingginya dilaporkan setelah mount dan setiap kali berubah.
   const mounted = state.mounted === true;
   useEffect(() => {
@@ -598,9 +651,9 @@ const BoardLive = memo(function BoardLive({
     <>
       <div
         ref={host}
-        className="board-live"
+        className={`board-live${board.free ? ' free' : ''}`}
         data-live-board={board.id}
-        style={{ width: board.width, height: board.hug ? undefined : board.height, transform: `scale(${zoom})`, visibility: state.mounted && !state.error ? 'visible' : 'hidden' }}
+        style={{ width: board.free ? undefined : board.width, height: board.hug || board.free ? undefined : board.height, transform: `scale(${zoom})`, visibility: state.mounted && !state.error ? 'visible' : 'hidden' }}
       />
       {state.error ? <BoardError message={state.error} /> : !state.mounted && <div className="skeleton" />}
     </>
@@ -608,11 +661,17 @@ const BoardLive = memo(function BoardLive({
 });
 
 export function Canvas({
+  onToolChange,
+  toolRef,
+  background,
+  editText,
+  onEditTextStarted,
   slug,
   rev,
   boardRevs,
   boards,
   onHugHeight,
+  onRootSize,
   presence,
   working = [],
   peers,
@@ -628,8 +687,6 @@ export function Canvas({
   preview,
   editable = false,
   onInsert,
-  onFramePreset,
-  onToast,
   camera,
   onCamera,
   stale,
@@ -653,6 +710,9 @@ export function Canvas({
   onDropComponent,
   pastedTag,
   onCommitCreate,
+  onCommitDuplicate,
+  layerHover,
+  onDropFiles,
   onPathEdit,
   comments,
   onCommentAt,
@@ -660,6 +720,18 @@ export function Canvas({
 }: {
   /** Commit yang membuat node (Pen tool, epic paste-vektor story 5): id node baru, undefined bila gagal. */
   onCommitCreate?: ((ops: DocOp[], description: string) => Promise<string | undefined>) | undefined;
+  /** Layer yang disorot dari baris panel Layers (hover, paritas Figma): outline hover di canvas. */
+  layerHover?: string | undefined;
+  /** File dari OS di-drop ke kanvas (paritas Figma: gambar jadi layer) di titik halaman `at`. */
+  onDropFiles?: ((files: File[], at: { x: number; y: number }) => void) | undefined;
+  /** Teks yang baru disisip alat Text: edit inline dimulai begitu node ter-mount (kursor langsung aktif, paritas Figma). */
+  editText?: string | undefined;
+  /** Edit inline `editText` sudah dimulai (Viewer membersihkan permintaannya). */
+  onEditTextStarted?: (() => void) | undefined;
+  /** Warna latar kanvas halaman (v20 `page.background`, panel Page); tanpa = latar bawaan tema. */
+  background?: string | undefined;
+  /** Commit Alt+drag duplikat (op `duplicate` ber-ref `dup0`…): salinan dipilih; rev commit, undefined bila gagal. */
+  onCommitDuplicate?: ((ops: DocOp[], description: string) => Promise<number | undefined>) | undefined;
   /** Mode edit titik path berubah: data grup Point panel Design (undefined = tidak sedang mengedit). */
   onPathEdit?: ((p: PathEditPanel | undefined) => void) | undefined;
   /** Label "Pasted · nama" node hasil paste HTML (desain rkIyP). */
@@ -709,6 +781,8 @@ export function Canvas({
   boards: CanvasBoard[];
   /** Tinggi terukur board `height:'hug'` (DOM live atau PNG). */
   onHugHeight?: ((boardId: string, height: number) => void) | undefined;
+  /** Node bebas (v20): ukuran isi terukur per item (`free`). */
+  onRootSize?: ((id: string, width: number, height: number) => void) | undefined;
   /** Kehadiran agen per sesi Live (disembunyikan saat pratinjau versi). */
   presence?: readonly AgentPresence[];
   /** Penanda working berbasis mutasi agen (spec-agent-working-indicator). */
@@ -735,8 +809,10 @@ export function Canvas({
   editable?: boolean;
   /** Klik dengan tool sisip: board di bawah kursor (koordinat board) atau halaman (hanya Frame). */
   onInsert?: (kind: InsertKind, at: InsertPoint) => void;
-  /** Pilih preset perangkat saat tool Frame aktif (spec-viewer-device-presets): board preset di halaman aktif. */
-  onFramePreset?: (preset: BoardPreset) => void;
+  /** Tool aktif berubah (Viewer menampilkan panel preset Frame di sidebar kanan selama tool Frame aktif). */
+  onToolChange?: ((tool: CanvasTool) => void) | undefined;
+  /** Diisi Canvas: pengganti tool dari luar (Viewer mengembalikan ke Select sesudah preset Frame dipilih). */
+  toolRef?: MutableRefObject<((tool: CanvasTool) => void) | undefined> | undefined;
   /** Toast dari canvas (hapus ukuran kustom strip Frame: "Removed <nama>" + Undo). */
   onToast?: ((toast: ToastState) => void) | undefined;
   /** Pin komentar + popover thread/draft di halaman ini (story 9.4); `undefined` = disembunyikan. */
@@ -766,12 +842,12 @@ export function Canvas({
     if (fitted) onCameraRef.current?.(cam);
   }, [cam, fitted]);
   const [tool, setTool] = useState<Tool>('select');
-  // Ukuran kustom strip Frame (spec-design-batch item 5): daftar tersimpan + dialog Custom size.
-  const customPresets = useCustomPresets();
-  const [customOpen, setCustomOpen] = useState(false);
-  useEffect(() => {
-    if (tool !== 'frame') setCustomOpen(false);
-  }, [tool]);
+  // Tool aktif dilaporkan ke Viewer (panel preset Frame di sidebar kanan, paritas Figma); Viewer bisa mengembalikan
+  // tool lewat `toolRef` (mis. sesudah preset dipilih → Select).
+  const onToolChangeRef = useRef(onToolChange);
+  onToolChangeRef.current = onToolChange;
+  useEffect(() => onToolChangeRef.current?.(tool), [tool]);
+  if (toolRef) toolRef.current = setTool;
   const canInsert = editable && !preview && onInsert !== undefined;
   // Tool komentar (story 9.4): aktif bersama tool sisip; klik di canvas membuka draft komentar baru.
   const canComment = editable && !preview && onCommentAt !== undefined;
@@ -826,6 +902,8 @@ export function Canvas({
     pathEditing: pathMode,
     measuring: altHeld,
     spaceHeld,
+    onDuplicate: onCommitDuplicate,
+    externalHover: layerHover,
   });
   editRef.current = edit;
   useEffect(() => {
@@ -895,10 +973,49 @@ export function Canvas({
   useEffect(() => onSceneChangeRef.current?.(), [edit.sceneKey]);
   /** Enter dengan satu teks terpilih → edit inline (nilai render terakhir untuk listener keyboard). */
   const enterText = useRef<() => boolean>(() => false);
+  // Teks baru dari alat Text: dicoba tiap render sampai node live ter-mount, lalu Viewer membersihkan permintaannya.
+  useEffect(() => {
+    if (editText && edit.startTextEdit(editText)) onEditTextStarted?.();
+  });
   enterText.current = () => selection.length === 1 && (edit.startTextEdit(selection[0]!) || paths.enter(selection[0]!));
   const [panning, setPanning] = useState(false);
   /** Satu pointer: `pan` = gerak menggeser kamera, `tap` = lepas tanpa gerak memilih/menyisip. */
-  const drag = useRef<{ id: number; x: number; y: number; cam: Camera; moved: boolean; pan: boolean; tap: boolean; slop: number; target: string | undefined } | null>(null);
+  const drag = useRef<{
+    id: number;
+    x: number;
+    y: number;
+    cam: Camera;
+    moved: boolean;
+    pan: boolean;
+    tap: boolean;
+    slop: number;
+    target: string | undefined;
+    /** Pointer terakhir + modifier (drag tool sisip): Space menggeser shape, Shift/Alt ditekan tanpa gerak ikut berlaku. */
+    last?: { clientX: number; clientY: number; shiftKey: boolean; altKey: boolean };
+  } | null>(null);
+  const spaceRef = useRef(false);
+  spaceRef.current = spaceHeld;
+  /** Kotak pratinjau drag tool sisip (Frame/Rectangle/Ellipse), koordinat halaman. */
+  const [draft, setDraft] = useState<{ kind: InsertKind; box: DrawBox } | null>(null);
+  useEffect(() => setDraft(null), [tool]);
+  // Shift/Alt ditekan/dilepas tanpa menggerakkan pointer saat menggambar: pratinjau langsung mengikuti modifier.
+  const drawing = draft !== null;
+  useEffect(() => {
+    if (!drawing) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Shift' && e.key !== 'Alt') return;
+      const d = drag.current;
+      if (!d?.last || !isInsertTool(tool) || !SIZED_INSERT_KINDS.has(tool)) return;
+      d.last = { ...d.last, shiftKey: e.shiftKey, altKey: e.altKey };
+      setDraft({ kind: tool, box: dragBox(d, d.last) });
+    };
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('keyup', onKey);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('keyup', onKey);
+    };
+  }, [drawing, tool]);
   /** Pointer sentuh aktif (koordinat client) dan pinch dua jari yang sedang berjalan. */
   const touches = useRef(new Map<number, Point>());
   const pinch = useRef<{ ids: [number, number]; a0: Point; b0: Point; cam: Camera; left: number; top: number } | null>(null);
@@ -1082,7 +1199,7 @@ export function Canvas({
       const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? el.clientHeight : 1;
       const dx = e.deltaX * unit;
       const dy = e.deltaY * unit;
-      if (e.ctrlKey || e.metaKey) zoomAt(Math.exp(-dy * 0.01), e.clientX - r.left, e.clientY - r.top);
+      if (e.ctrlKey || e.metaKey) zoomAt(wheelZoomFactor(dy), e.clientX - r.left, e.clientY - r.top);
       else setCam((c) => ({ ...c, x: c.x - dx, y: c.y - dy }));
     };
     el.addEventListener('wheel', onWheel, { passive: false });
@@ -1260,7 +1377,26 @@ export function Canvas({
       if (d.pan) setPanning(true);
     }
     if (d.pan && d.moved) setCam({ ...d.cam, x: d.cam.x + dx, y: d.cam.y + dy });
+    // Tool sisip: tekan lalu drag langsung membentuk shape (tanpa klik dulu); pratinjau kotak + ukuran.
+    if (!d.pan && d.tap && d.moved && isInsertTool(tool) && SIZED_INSERT_KINDS.has(tool)) {
+      // Tahan Space sambil menggambar (Figma): seluruh shape ikut pointer — titik tekan bergeser sebesar gerakannya.
+      if (spaceRef.current && d.last) {
+        d.x += e.clientX - d.last.clientX;
+        d.y += e.clientY - d.last.clientY;
+      }
+      d.last = { clientX: e.clientX, clientY: e.clientY, shiftKey: e.shiftKey, altKey: e.altKey };
+      setDraft({ kind: tool, box: dragBox(d, e) });
+    }
   };
+  /** Titik client → koordinat halaman (rumus sama dengan `insertAt`). */
+  const pageAt = (clientX: number, clientY: number): Point => {
+    const r = ref.current?.getBoundingClientRect();
+    const c = camRef.current;
+    return { x: (clientX - (r?.left ?? 0) - c.x) / c.z, y: (clientY - (r?.top ?? 0) - c.y) / c.z };
+  };
+  /** Kotak drag tool sisip dari titik tekan ke pointer sekarang: Shift = 1:1, Alt = dari tengah. */
+  const dragBox = (d: { x: number; y: number }, e: { clientX: number; clientY: number; shiftKey: boolean; altKey: boolean }) =>
+    drawBox(pageAt(d.x, d.y), pageAt(e.clientX, e.clientY), { square: e.shiftKey, center: e.altKey });
   /** Pointer sentuh lepas: pinch berakhir → jari tersisa lanjut menggeser dari posisinya sekarang (tanpa lompat). */
   const releaseTouch = (pointerId: number): boolean => {
     if (!touches.current.delete(pointerId)) return false;
@@ -1286,6 +1422,19 @@ export function Canvas({
     if (d && d.id !== e.pointerId) return;
     drag.current = null;
     setPanning(false);
+    setDraft(null);
+    // Drag tool sisip: Frame/Rectangle/Ellipse memakai kotak hasil drag; Text/Image/Icon disisip di titik tekan.
+    if (d && d.moved && d.tap && !d.pan && isInsertTool(tool)) {
+      if (SIZED_INSERT_KINDS.has(tool)) {
+        if (spaceRef.current && d.last) {
+          d.x += e.clientX - d.last.clientX;
+          d.y += e.clientY - d.last.clientY;
+        }
+        insertBox(tool, dragBox(d, e), d.target);
+      }
+      else insertAt(tool, d.x, d.y, d.target);
+      return;
+    }
     if (!d || d.moved || !d.tap) return;
     if (isInsertTool(tool)) {
       insertAt(tool, d.x, d.y, d.target);
@@ -1305,9 +1454,24 @@ export function Canvas({
     const px = (clientX - r.left - cam.x) / cam.z;
     const py = (clientY - r.top - cam.y) / cam.z;
     const b = boardId ? boards.find((x) => x.id === boardId) : undefined;
-    if (b) onInsert?.(kind, { boardId: b.id, x: Math.round(px - b.x), y: Math.round(py - b.y) });
-    else if (kind === 'frame') onInsert?.(kind, { x: Math.round(px), y: Math.round(py) });
-    else return; // tipe lain butuh board: klik di luar board diabaikan, tool tetap aktif
+    const ink = kind === 'text' ? inkAt(el, clientX, clientY) : undefined;
+    const inked = ink ? { ink } : {};
+    if (b) onInsert?.(kind, { boardId: b.id, x: Math.round(px - b.x), y: Math.round(py - b.y), ...inked });
+    // Kanvas kosong (paritas Figma): Frame → board baru; tipe lain → node bebas di halaman (v20).
+    else onInsert?.(kind, { x: Math.round(px), y: Math.round(py), ...inked });
+    setTool('select');
+  };
+  /** Drag tool sisip: kotak `box` (koordinat halaman) → node berukuran itu di board titik tekan, atau board baru (Frame). */
+  const insertBox = (kind: InsertKind, box: DrawBox, boardId: string | undefined) => {
+    if (!canInsert) return;
+    const b = boardId ? boards.find((x) => x.id === boardId) : undefined;
+    const size = { width: box.w, height: box.h };
+    const r = ref.current?.getBoundingClientRect();
+    const ink = kind === 'text' && ref.current && r ? inkAt(ref.current, r.left + cam.x + (box.x + 2) * cam.z, r.top + cam.y + (box.y + 2) * cam.z) : undefined;
+    const inked = ink ? { ink } : {};
+    if (b) onInsert?.(kind, { boardId: b.id, x: Math.round(box.x - b.x), y: Math.round(box.y - b.y), size, ...inked });
+    // Kanvas kosong: Frame → board seukuran drag; tipe lain → node bebas seukuran drag (v20).
+    else onInsert?.(kind, { x: Math.round(box.x), y: Math.round(box.y), size, ...inked });
     setTool('select');
   };
   /** Klik tool komentar di (clientX, clientY): titik halaman + layer tersimpan di bawah kursor untuk pin nodeId. */
@@ -1333,6 +1497,7 @@ export function Canvas({
     if (drag.current && drag.current.id !== e.pointerId) return;
     drag.current = null;
     setPanning(false);
+    setDraft(null);
   };
 
   const center = () => [size.w / 2, size.h / 2] as const;
@@ -1379,6 +1544,7 @@ export function Canvas({
       tabIndex={-1}
       className={`canvas${handMode ? ' hand' : isDrawTool(tool) ? ' inserting' : ''}${panning ? ' panning' : ''}${preview ? ' previewing' : ''}${stale !== undefined ? ' stale' : ''}${liveActive ? ' live-edit' : ''}${edit.dragging ? ' dragging' : ''}`}
       aria-label="Canvas"
+      style={background ? { background } : undefined}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
@@ -1391,6 +1557,12 @@ export function Canvas({
       }}
       onContextMenu={(e) => {
         if ((e.target as HTMLElement).closest('.canvas-overlay-ui') || e.nativeEvent.composedPath().some((n) => n instanceof HTMLElement && n.isContentEditable)) return;
+        // Ctrl+klik kiri di macOS memicu contextmenu; di kanvas Ctrl+klik = pilih layer terdalam (paritas Figma
+        // "Ctrl/⌘+klik"), jadi menu tidak dibuka dan seleksi diurus gestur pointer.
+        if (e.ctrlKey && e.button === 0) {
+          e.preventDefault();
+          return;
+        }
         if (!onContextMenu) return;
         e.preventDefault();
         // Pratinjau versi (jalur PNG): menu dengan seleksi saat ini, item nonaktif (Viewer: tidak editable).
@@ -1399,11 +1571,24 @@ export function Canvas({
       }}
       // Kartu komponen dari Assets (desain C2xbUQ "Drag a component onto the canvas"): hanya canvas live yang bisa diedit.
       onDragOver={(e) => {
+        // File dari OS (gambar): kanvas menerima drop; tanpa ini browser membuka file di tab.
+        if (onDropFiles && editable && e.dataTransfer.types.includes('Files')) {
+          e.preventDefault();
+          e.dataTransfer.dropEffect = 'copy';
+          return;
+        }
         if (!onDropComponent || !liveActive || !editable || !e.dataTransfer.types.includes(COMPONENT_DRAG_TYPE)) return;
         e.preventDefault();
         e.dataTransfer.dropEffect = 'copy';
       }}
       onDrop={(e) => {
+        const files = [...(e.dataTransfer.files ?? [])];
+        if (files.length && onDropFiles && editable) {
+          e.preventDefault();
+          const r = e.currentTarget.getBoundingClientRect();
+          onDropFiles(files, { x: (e.clientX - r.left - cam.x) / cam.z, y: (e.clientY - r.top - cam.y) / cam.z });
+          return;
+        }
         const id = e.dataTransfer.getData(COMPONENT_DRAG_TYPE);
         if (!id || !onDropComponent || !liveActive || !editable) return;
         e.preventDefault();
@@ -1423,6 +1608,17 @@ export function Canvas({
         // Board yang sedang dikerjakan agen (spec-canvas-agent-effects): label board berganti "✦ Generating · nama".
         const genBy = preview ? undefined : generating.get(b.id);
         const changedBy = preview || genBy ? undefined : presence?.find((p) => p.changedKey && p.changedBoards.includes(b.id));
+        // Node bebas (v20): tanpa label/latar board dan bukan target sisip (tanpa `data-board`).
+        if (b.free)
+          return (
+            <div key={b.id} className="board free-root" data-free-root={b.id} style={{ left, top, width: bw * cam.z, height: bh * cam.z }}>
+              {live && boardSource(live !== undefined, preview !== undefined) === 'live' ? (
+                <BoardLive live={live} board={b} zoom={cam.z} onMounted={onBoardMounted} onRootSize={onRootSize} />
+              ) : (
+                <BoardImage slug={slug} rev={Math.min(rev, boardRevs?.[b.id] ?? rev)} board={b} previewRev={previewRev} onRootSize={onRootSize} />
+              )}
+            </div>
+          );
         return (
           <div key={b.id}>
             <div
@@ -1534,6 +1730,19 @@ export function Canvas({
           </div>
         ))}
 
+      {draft && (
+        <SelectionBox
+          style={{
+            left: cam.x + draft.box.x * cam.z,
+            top: cam.y + draft.box.y * cam.z,
+            width: Math.max(1, draft.box.w * cam.z),
+            height: Math.max(1, draft.box.h * cam.z),
+            ...(draft.kind === 'ellipse' ? { borderRadius: '50%' } : {}),
+          }}
+          handles={false}
+          label={`${Math.max(1, Math.round(draft.box.w))} × ${Math.max(1, Math.round(draft.box.h))}`}
+        />
+      )}
       {stale !== undefined && (
         <div className="stale-pill" role="status">
           <Icon name="clock" size={13} />
@@ -1560,39 +1769,6 @@ export function Canvas({
               <ExportButton slug={slug} boards={boards} selectedBoardId={highlight?.boardId} onExportCode={onExportCode} />
             </>
           )}
-        </div>
-      )}
-
-      {tool === 'frame' && onFramePreset !== undefined && (
-        // Jangkar strip + dialog Custom size 8 px di atasnya (spec-design-batch item 5, desain c5NBC); dialog di luar
-        // kontainer bergulir strip supaya tidak terpotong.
-        <div className="frame-presets-anchor canvas-overlay-ui">
-          {customOpen && (
-            <CustomSizeDialog
-              initial={customPresets.list[0]}
-              onClose={() => setCustomOpen(false)}
-              onAdd={(p, save) => {
-                setCustomOpen(false);
-                addFromDialog(customPresets.list, customPresets.commit, p, save, (preset) => onFramePreset?.(preset));
-              }}
-            />
-          )}
-          <div className="frame-presets canvas-overlay-ui" role="group" aria-label="Frame presets">
-            {DEVICE_PRESETS.map((g) => (
-              <div key={g.group} className="frame-presets-group">
-                <div className="frame-presets-label">{g.group}</div>
-                {g.presets.map((p) => (
-                  <button key={p.name} type="button" className="frame-preset" onClick={() => onFramePreset?.(p)}>
-                    <span className="frame-preset-name">{p.name}</span>
-                    <span className="frame-preset-size">
-                      {p.width} × {p.height}
-                    </span>
-                  </button>
-                ))}
-              </div>
-            ))}
-            <CustomPresetGroup list={customPresets.list} commit={customPresets.commit} open={customOpen} onOpen={() => setCustomOpen(true)} onPick={(p) => onFramePreset?.(p)} onToast={onToast} />
-          </div>
         </div>
       )}
 

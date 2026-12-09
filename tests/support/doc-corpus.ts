@@ -64,6 +64,7 @@ export function missingVersions(docs: readonly Pick<CorpusDoc, 'version'>[], lat
 }
 
 /** Semua board di dokumen (lintas halaman), untuk tes render per board. */
+/** Akar halaman semua halaman: board dan node bebas (v20; render me-mount node bebas apa adanya). */
 export function boardsOf(doc: { pages: readonly { name: string; children: readonly { id: string; name: string }[] }[] }): { page: string; id: string; name: string }[] {
   return doc.pages.flatMap((p) => p.children.map((b) => ({ page: p.name, id: b.id, name: b.name })));
 }

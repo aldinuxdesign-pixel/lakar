@@ -25,6 +25,7 @@ import {
 } from '@lakar/schema';
 import { z } from 'zod';
 import type { ActiveDoc } from './agent-pages.js';
+import { boardLike } from './free-nodes.js';
 import type { HugHeights } from './hug-heights.js';
 import { boundsMap, type BoundsTuple } from './inspect.js';
 
@@ -165,7 +166,7 @@ export function walkResolved(ctx: PerceptionContext): WalkedNode[] {
   for (const p of ctx.resolved.pages) {
     for (const b of p.children) {
       const board = b as unknown as TreeNode;
-      walk(board, p.id, board, [], tokenModeOf(b, modes, ctx.forcedMode));
+      walk(board, p.id, board, [], tokenModeOf(b.type === 'board' ? b : undefined, modes, ctx.forcedMode));
     }
   }
   return out;
@@ -519,6 +520,11 @@ export function scanTokenUses(stored: LakarDocument): Map<string, TokenUseEntry[
   };
   for (const p of stored.pages) {
     for (const b of p.children) {
+      // Node bebas (v20): akar halaman non-board dikunjungi seperti anak board.
+      if (b.type !== 'board') {
+        walk(b as unknown as Record<string, unknown>, p.id, b.id);
+        continue;
+      }
       scanNode(b as unknown as Record<string, unknown>, p.id, b.id);
       for (const c of b.children) walk(c as unknown as Record<string, unknown>, p.id, b.id);
     }
@@ -579,8 +585,9 @@ export function registerPerceptionRoutes(app: FastifyInstance, { docs, activeDoc
   const measureBoards = async (ctx: PerceptionContext, boardIds: ReadonlySet<string>): Promise<Map<string, BoundsTuple>> => {
     const out = new Map<string, BoundsTuple>();
     for (const boardId of boardIds) {
-      const board = ctx.resolved.pages.flatMap((p) => p.children).find((b) => b.id === boardId);
-      if (!board) continue;
+      const root = ctx.resolved.pages.flatMap((p) => p.children).find((b) => b.id === boardId);
+      if (!root) continue;
+      const board = boardLike(root);
       assertIcons(board);
       const m = await render.measure(ctx.resolved, boardId, { allowGlyphs: glyphScan(board).allowGlyphs });
       hugs?.record(ctx.resolved, new Map([[boardId, m]]));

@@ -168,7 +168,7 @@ const warn = (e: CodeElement, w: CodegenWarning) => {
 };
 
 /** Cari node tersimpan/ter-ekspansi `id` beserta board yang memuatnya. */
-export function locate(doc: { pages: readonly { children: readonly ExpandedBoardNode[] }[] }, id: string): { board: ExpandedBoardNode; node: ExpandedBoardNode | ExpandedChildNode } | undefined {
+export function locate(doc: { pages: readonly { children: readonly (ExpandedBoardNode | ExpandedChildNode)[] }[] }, id: string): { board: ExpandedBoardNode; node: ExpandedBoardNode | ExpandedChildNode } | undefined {
   const walk = (nodes: readonly ExpandedChildNode[]): ExpandedChildNode | undefined => {
     for (const n of nodes) {
       if (n.id === id) return n;
@@ -181,6 +181,13 @@ export function locate(doc: { pages: readonly { children: readonly ExpandedBoard
   };
   for (const p of doc.pages) {
     for (const b of p.children) {
+      if (b.type !== 'board') {
+        // Node bebas (v20): board semu (tanpa clip, ukuran node) sebagai konteks; node bebas sendiri = node target.
+        const board = { type: 'board', id: b.id, name: b.name, x: 0, y: 0, width: typeof (b as { width?: unknown }).width === 'number' ? (b as { width: number }).width : 0, height: 'hug', screen: 'app', children: [b] } as unknown as ExpandedBoardNode;
+        const hit = b.id === id ? b : walk([b]);
+        if (hit) return { board, node: hit };
+        continue;
+      }
       if (b.id === id) return { board: b, node: b };
       const hit = walk(b.children);
       if (hit) return { board: b, node: hit };

@@ -50,7 +50,7 @@ export type NodeView = {
   id: string;
   type: NodeType;
   name: string;
-  /** ID parent; `null` untuk board (anak halaman). */
+  /** ID parent; `null` untuk anak halaman (board atau node bebas v20). */
   parentId: string | null;
   /** Daftar nama dari board ke node ini, mis. `['Home', 'Hero', 'Judul']`. */
   path: string[];
@@ -562,7 +562,7 @@ export const API: { readonly [K in keyof LakarApi]: ApiFunction } = {
     kind: 'op',
     signature: "add(parentId: string | null, node: {type: 'board'|'frame'|'text'|'rect'|'ellipse'|'path'|'icon'|'instance', name, ...}): string",
     doc:
-      'Tambah node ke board/frame parentId (null = halaman aktif sesi — default halaman pertama; khusus board). Katalog tertutup: board, frame, text, rect, ellipse, path, icon, instance (bagian Komponen). ' +
+      'Tambah node ke board/frame parentId (null = halaman aktif sesi — default halaman pertama: board, atau node bebas di kanvas di luar board dengan x/y koordinat halaman, tanpa ukuran fill/constraints). Katalog tertutup: board, frame, text, rect, ellipse, path, icon, instance (bagian Komponen). ' +
       "parentId '<instanceId>/<idFrameSlot>' mengisi slot instance. " +
       'Anak ditambahkan satu per satu (tanpa children bersarang). Mengembalikan ID 8 karakter secara sinkron. ' +
       "Icon: {type:'icon', lib:'lucide'|'simple-icons', icon:<nama kanonik>, size, color?, strokeWidth?, filled?}; alias dikonversi ke nama kanonik " +

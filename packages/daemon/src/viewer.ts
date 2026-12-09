@@ -164,8 +164,8 @@ export const summarize = (slug: string, doc: LakarDocument, mtimeMs: number): Vi
   slug,
   rev: doc.rev,
   updatedAt: new Date(mtimeMs).toISOString(),
-  boardCount: doc.pages.reduce((n, p) => n + p.children.length, 0),
-  firstBoardId: doc.pages.find((p) => p.children.length > 0)?.children[0]?.id ?? null,
+  boardCount: doc.pages.reduce((n, p) => n + p.children.filter((c) => c.type === 'board').length, 0),
+  firstBoardId: doc.pages.flatMap((p) => p.children).find((c) => c.type === 'board')?.id ?? null,
 });
 
 const boardIdsOf = (doc: LakarDocument) => doc.pages.flatMap((p) => p.children.map((b) => b.id));
@@ -259,8 +259,8 @@ export function registerViewerRoutes(app: FastifyInstance, { docs, store, sessio
         slug: r.slug,
         rev: r.rev,
         updatedAt: r.updatedAt,
-        boardCount: doc?.pages.reduce((n, p) => n + p.children.length, 0) ?? 0,
-        firstBoardId: doc?.pages.find((p) => p.children.length > 0)?.children[0]?.id ?? null,
+        boardCount: doc?.pages.reduce((n, p) => n + p.children.filter((c) => c.type === 'board').length, 0) ?? 0,
+        firstBoardId: doc?.pages.flatMap((p) => p.children).find((c) => c.type === 'board')?.id ?? null,
         remote: true,
         server: r.server,
         peers: r.peers,

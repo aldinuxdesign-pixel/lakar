@@ -29,7 +29,7 @@ import { compile } from 'tailwindcss';
 import { Scanner } from '@tailwindcss/oxide';
 import { parseDocument } from '../packages/core/src/index.ts';
 import { IconCatalog } from '../packages/icons/src/index.ts';
-import { expandInstances, resolveDocument, type IconGlyph, type LakarDocument } from '../packages/schema/src/index.ts';
+import { expandInstances, resolveDocument, type ExpandedBoardNode, type IconGlyph, type LakarDocument } from '../packages/schema/src/index.ts';
 import { generateCode, iconRefs, type CodegenFile, type CodegenTarget } from '../packages/codegen/src/index.ts';
 import { boardViewport } from '../packages/render/src/index.ts';
 import {
@@ -104,7 +104,7 @@ const boardOf = (doc: LakarDocument, nodeId: string) => {
   const ex = expandInstances(doc);
   const has = (n: unknown): boolean =>
     !!n && typeof n === 'object' && ((n as { id?: unknown }).id === nodeId || ((n as { children?: unknown[] }).children ?? []).some(has));
-  return ex.pages.flatMap((p) => p.children).find((b) => b.id === nodeId || has(b))!;
+  return ex.pages.flatMap((p) => p.children).find((b) => b.id === nodeId || has(b))! as ExpandedBoardNode;
 };
 
 let seq = 0;

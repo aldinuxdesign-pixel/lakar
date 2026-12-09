@@ -3,7 +3,9 @@
 // dari node tersimpan (ref token tampil sebagai chip) dan setiap edit yang di-commit (Enter/blur, lepas scrub, pilih
 // segmen/select, tutup color picker) menjadi satu permintaan ops berisi op `update` untuk semua node terpilih (AD-7),
 // lewat `onCommit` Viewer (History + undo, AD-8). Parsing/patch di designValues.ts dan designModel.ts (murni).
-import { createContext, Fragment, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { ColorPicker, ColorPickerBody, DocColorsContext, FloatingPanel } from './ColorPicker';
+import { docColors } from './docColors';
+import { createContext, Fragment, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { gradientLayerCss } from '@lakar/render';
 import { Blend, type DocOp, type LakarDocument } from '@lakar/schema';
 import type { ToastState } from './AddLayer';
@@ -85,6 +87,7 @@ import {
   formatPercent,
   changeColor,
   isTokenRef,
+  normalizeDegrees,
   parseHex,
   parseNumber,
   parsePercent,
@@ -121,7 +124,7 @@ import {
   tokenValueText,
   type TokenSpec,
 } from './tokenPicker';
-import { Icon, NODE_ICON, type IconName } from './icons';
+import { Icon, type IconName } from './icons';
 import type { PathEditPanel } from './pathTools';
 import type { PointType } from './pathEdit';
 
@@ -508,16 +511,25 @@ type FieldProps = {
 /**
  * Kolom angka/teks (komponen Field): Enter/blur commit, Escape batal, ref token = chip (klik → input berisi nilai
  * resolve; nilai sama = ref tetap). Scrub: drag horizontal pada label, pratinjau hanya di kolom, commit saat lepas.
+ * ↑/↓ (Shift ×10) menaikkan/menurunkan angka; ekspresi seperti `100/2` dihitung saat commit (paritas Figma).
  */
 function Field({ label, icon, state, format, parse, onCommit, disabled, scrub, placeholder, ariaLabel, hint, trailing, className, title, token: slot }: FieldProps) {
   const [draft, setDraft] = useState<string | undefined>(undefined);
   const [scrubText, setScrubText] = useState<string | undefined>(undefined);
+  /** ↑/↓ yang belum tercermin di dokumen: nilai tertunda (basis tekan berikutnya) dan teks tampilannya. */
+  const nudged = useRef<{ from: unknown; value: number } | undefined>(undefined);
+  const [nudgeText, setNudgeText] = useState<string | undefined>(undefined);
   const input = useRef<HTMLInputElement>(null);
   const cancelled = useRef(false);
   const token = !state.mixed && isTokenRef(state.value) ? state.value.$token : undefined;
   const [tokenOpen, setTokenOpen] = useState(false);
   useEffect(() => setTokenOpen(false), [token]);
   const shown = state.mixed ? '' : token ? format(state.resolved, state.resolved) : format(state.value, state.resolved);
+  // Nilai tersimpan berubah (commit ↑/↓ sudah termuat, atau perubahan lain): tampilan tertunda dilepas.
+  useEffect(() => {
+    nudged.current = undefined;
+    setNudgeText(undefined);
+  }, [shown]);
   const finish = (text: string) => {
     setDraft(undefined);
     setTokenOpen(false);
@@ -572,6 +584,27 @@ function Field({ label, icon, state, format, parse, onCommit, disabled, scrub, p
     target.addEventListener('pointercancel', onCancel);
     window.addEventListener('keydown', onKey, true);
   };
+  /**
+   * ↑/↓ di kolom angka (Figma): ±1 langkah scrub, Shift ±10, langsung di-commit. Basis = teks yang sedang diketik
+   * (boleh ekspresi `100/2`) atau nilai tersimpan; bukan angka (Mixed, hug, tuple) → tidak ada aksi.
+   */
+  const nudge = (dir: 1 | -1, big: boolean, text: string): boolean => {
+    if (!scrub || disabled || state.mixed) return false;
+    const typed = draft !== undefined ? parse(text) : undefined;
+    const stored = token ? state.resolved : state.value;
+    // Tekan beruntun sebelum dokumen termuat ulang: lanjut dari nilai tertunda, bukan nilai tersimpan yang masih lama.
+    const pending = nudged.current && nudged.current.from === stored ? nudged.current.value : undefined;
+    const raw = typed !== undefined ? typed : (pending ?? stored);
+    const base = typeof raw === 'number' ? raw : raw === undefined ? scrub.base : undefined;
+    if (base === undefined) return false;
+    const n = Math.min(scrub.max ?? Infinity, Math.max(scrub.min ?? -Infinity, Math.round((base + dir * scrub.step * (big ? 10 : 1)) * 100) / 100));
+    setDraft(undefined);
+    if (n === base && typed === undefined) return true;
+    nudged.current = { from: stored, value: n };
+    setNudgeText(format(scrub.toValue ? scrub.toValue(n) : n, undefined));
+    onCommit(scrub.toValue ? scrub.toValue(n) : n);
+    return true;
+  };
   const lead = (
     <span
       className={`dp-field-label${scrub && !disabled ? ' scrub' : ''}`}
@@ -597,15 +630,24 @@ function Field({ label, icon, state, format, parse, onCommit, disabled, scrub, p
           ref={input}
           className="dp-field-value"
           aria-label={ariaLabel ?? label}
-          value={scrubText ?? draft ?? shown}
+          value={scrubText ?? draft ?? nudgeText ?? shown}
           placeholder={state.mixed ? 'Mixed' : placeholder}
           disabled={disabled}
           spellCheck={false}
           autoFocus={tokenOpen}
           onFocus={(e) => e.currentTarget.select()}
-          onChange={(e) => setDraft(e.currentTarget.value)}
+          onChange={(e) => {
+            setNudgeText(undefined);
+            setDraft(e.currentTarget.value);
+          }}
           onKeyDown={(e) => {
-            if (e.key === 'Enter') e.currentTarget.blur();
+            if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+              if (nudge(e.key === 'ArrowUp' ? 1 : -1, e.shiftKey, e.currentTarget.value)) {
+                e.preventDefault();
+                const el = e.currentTarget;
+                requestAnimationFrame(() => el.select());
+              }
+            } else if (e.key === 'Enter') e.currentTarget.blur();
             else if (e.key === 'Escape') {
               e.stopPropagation();
               cancelled.current = true;
@@ -742,32 +784,34 @@ function SelectField({
   );
 }
 
-/** Swatch: dengan `pick` membuka color picker native (commit sekali saat picker ditutup, event `change`). `mixed` = pola stripe (E2 "Mixed fills"). */
-function Swatch({ background, pick, onClick, disabled, title, mixed }: { background: string; pick?: ((hex: string) => void) | undefined; onClick?: (() => void) | undefined; disabled: boolean; title: string; mixed?: boolean }) {
-  const ref = useRef<HTMLInputElement>(null);
+/**
+ * Swatch: dengan `pick` membuka color picker kustom di kiri sidebar (paritas Figma; warna di-commit tiap gerakan selesai
+ * / saat pointer keluar picker). `mixed` = pola stripe (E2 "Mixed fills").
+ */
+function Swatch({ background, pick, onClick, disabled, title, mixed }: { background: string; pick?: ((hex: string) => void) | undefined; onClick?: ((el: HTMLElement) => void) | undefined; disabled: boolean; title: string; mixed?: boolean }) {
+  const ref = useRef<HTMLButtonElement>(null);
+  const [open, setOpen] = useState(false);
   const pickRef = useRef(pick);
   pickRef.current = pick;
-  const solid = /^#[0-9a-f]{6}/i.test(background) ? background.slice(0, 7).toLowerCase() : '#000000';
-  useEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    const onChange = () => pickRef.current?.(el.value);
-    el.addEventListener('change', onChange);
-    return () => el.removeEventListener('change', onChange);
-  }, [pick !== undefined, solid]);
   const sw = mixed ? <i className="dp-swatch-mixed" /> : <i style={{ background }} />;
-  if (pick) {
-    return (
-      <label className={`dp-swatch${disabled ? ' disabled' : ''}`} title={title}>
-        {sw}
-        <input ref={ref} type="color" defaultValue={solid} key={solid} disabled={disabled} aria-label={title} />
-      </label>
-    );
-  }
+  const hex = /^#[0-9a-f]{6}([0-9a-f]{2})?$/i.test(background) ? background : undefined;
   return (
-    <button type="button" className="dp-swatch" title={title} aria-label={title} disabled={disabled} onClick={onClick}>
-      {sw}
-    </button>
+    <>
+      <button
+        ref={ref}
+        type="button"
+        className={`dp-swatch${disabled ? ' disabled' : ''}${open ? ' open' : ''}`}
+        title={title}
+        aria-label={title}
+        aria-haspopup={pick ? 'dialog' : undefined}
+        aria-expanded={pick ? open : undefined}
+        disabled={disabled}
+        onClick={pick ? () => setOpen((o) => !o) : (e) => onClick?.(e.currentTarget)}
+      >
+        {sw}
+      </button>
+      {open && pick && ref.current && <ColorPicker anchor={ref.current} value={hex} label={title === 'Pick color' ? 'Color' : title} onChange={(h) => pickRef.current?.(h)} onClose={() => setOpen(false)} />}
+    </>
   );
 }
 
@@ -912,6 +956,24 @@ function Group({ title, action, children, empty, summary }: { title: string; act
       {key && <OverrideMarker group={key} />}
       {children}
     </section>
+  );
+}
+
+/** Seksi Page (Figma "Page · Background"): warna latar kanvas halaman aktif; tanpa nilai = latar bawaan tema. */
+function PageSection({ page, editable, onCommit }: { page: { id: string; background?: string | undefined }; editable: boolean; onCommit: Commit }) {
+  const bg = page.background;
+  const set = (value: string | null) => {
+    if (!editable || value === (bg ?? null)) return;
+    void onCommit([{ op: 'setPageBackground', id: page.id, background: value }], value ? 'Change page background' : 'Reset page background');
+  };
+  return (
+    <Group title="Page" action={bg ? <HeaderButton icon="rotateCcw" title="Reset background" disabled={!editable} onClick={() => set(null)} /> : undefined}>
+      <PaintRow
+        disabled={!editable}
+        swatch={<Swatch background={bg ?? 'var(--canvas)'} pick={(hex) => set(parseHex(hex) ?? null)} disabled={!editable} title="Background color" />}
+        value={<ColorValue label="Background color" stored={bg} resolved={bg} placeholder="Default" disabled={!editable} onHex={(t) => set(parseHex(t) ?? null)} />}
+      />
+    </Group>
   );
 }
 
@@ -1095,9 +1157,14 @@ function AlignBar({ align, disabled }: { align: AlignCtl; disabled: boolean }) {
     </button>
   );
   return (
-    <div className="dp-align-bar">
-      {ALIGN_ACTIONS.map((a) => btn(a))}
-      {DISTRIBUTE_ACTIONS.map((a) => btn(a, ' dp-align-dist'))}
+    // Paritas Figma UI3: dua kelompok 3 tombol (horizontal | vertikal) di dua kolom field; distribute di menu "···".
+    <div className="dp-row dp-align-bar">
+      <div className="dp-align-group" role="group" aria-label="Align horizontally">
+        {ALIGN_ACTIONS.slice(0, 3).map((a) => btn(a))}
+      </div>
+      <div className="dp-align-group" role="group" aria-label="Align vertically">
+        {ALIGN_ACTIONS.slice(3).map((a) => btn(a))}
+      </div>
       <button
         type="button"
         className="dp-icon-btn dp-align-more"
@@ -1240,6 +1307,24 @@ function PositionGroup({ targets, ctx, bounds, align, dims }: { targets: DesignT
         {xy('x', 0)}
         {xy('y', 1)}
       </div>
+      {/* Rotasi (paritas Figma): derajat searah jarum jam seperti CSS `rotate`, dinormalkan ke −180…180. Board tidak berotasi. */}
+      {targets.every((t) => t.type !== 'board') && (
+        <div className="dp-row">
+          <Field
+            label="Rotation"
+            ariaLabel="Rotation"
+            title="Rotation"
+            className="dp-half"
+            icon="rotateCcw"
+            state={readField(targets, (n) => n.rotation ?? 0)}
+            format={(v) => (typeof v === 'number' ? `${formatNumber(v)}°` : '')}
+            parse={(t) => parseNumber(t.replace(/°/g, ''))}
+            disabled={ctx.disabled}
+            scrub={{ step: 1 }}
+            onCommit={(v) => ctx.run((ts) => setProp(ts, 'rotation', normalizeDegrees(Number(v))), 'Change rotation')}
+          />
+        </div>
+      )}
       {/* Tipe tanpa seksi Auto layout (board/teks/dll) tetap menyunting W/H di Position (desain badge 2). */}
       {!icon && dims && <DimRow targets={targets} ctx={ctx} />}
     </Group>
@@ -1372,19 +1457,6 @@ function AutoLayoutGroup({ targets, ctx }: { targets: DesignTarget[]; ctx: Ctx }
             <Icon name="wrapText" size={13} />
           </button>
         )}
-        {on && (
-          <button
-            type="button"
-            className={`dp-icon-btn boxed${stretched ? ' active' : ''}`}
-            title="Stretch"
-            aria-label="Stretch"
-            aria-pressed={stretched}
-            disabled={ctx.disabled}
-            onClick={() => ctx.run((ts) => setProp(ts, 'align', stretched ? prevAlign.current : 'stretch'), 'Change align')}
-          >
-            <Icon name="stretchVertical" size={13} />
-          </button>
-        )}
       </div>
       {/* W/H (desain badge 2): dua kolom di dalam seksi Auto layout, sesudah baris arah — selalu tampil untuk frame. */}
       <DimRow targets={targets} ctx={ctx} />
@@ -1396,6 +1468,20 @@ function AutoLayoutGroup({ targets, ctx }: { targets: DesignTarget[]; ctx: Ctx }
             {axisGap('rowGap', 'Row gap', 'betweenVerticalStart', !grid && !wrapOn ? 'wrap only' : undefined, !grid && !wrapOn)}
             {justify}
           </div>
+          {/* Kolom ikon baris alignment (posisi ikon pengaturan lanjutan Figma): Stretch. */}
+          {on && (
+            <button
+              type="button"
+              className={`dp-icon-btn boxed${stretched ? ' active' : ''}`}
+              title="Stretch"
+              aria-label="Stretch"
+              aria-pressed={stretched}
+              disabled={ctx.disabled}
+              onClick={() => ctx.run((ts) => setProp(ts, 'align', stretched ? prevAlign.current : 'stretch'), 'Change align')}
+            >
+              <Icon name="stretchVertical" size={13} />
+            </button>
+          )}
         </div>
       )}
       {/* Editor track per sumbu (spec-design-batch item 2, desain T1eNQ8/e1lVR) menggantikan kolom jumlah Columns/Rows. */}
@@ -1515,7 +1601,7 @@ function IconGroup({ targets, ctx }: { targets: DesignTarget[]; ctx: Ctx }) {
   return (
     <Group title="Icon">
       <div className="dp-row">
-        <Field label="Size" state={readField(targets, (n) => n.size)} format={num} parse={parsePositive} scrub={{ step: 1, min: 1 }} disabled={ctx.disabled} onCommit={(v) => ctx.run((ts) => setProp(ts, 'size', v), 'Change icon size')} token={{ spec: propSpec('size', 'Icon size'), ctx }} />
+        <Field className="dp-half" label="Size" state={readField(targets, (n) => n.size)} format={num} parse={parsePositive} scrub={{ step: 1, min: 1 }} disabled={ctx.disabled} onCommit={(v) => ctx.run((ts) => setProp(ts, 'size', v), 'Change icon size')} token={{ spec: propSpec('size', 'Icon size'), ctx }} />
       </div>
       <ColorRow
         state={color}
@@ -1532,34 +1618,35 @@ function IconGroup({ targets, ctx }: { targets: DesignTarget[]; ctx: Ctx }) {
 }
 
 /** Editor sebaris fill (klik swatch): jenis Solid/Linear/Radial, sudut, stop. */
+/**
+ * Editor paint di panel mengambang (paritas Figma): tab Solid/Linear/Radial; solid = color picker langsung; gradien =
+ * sudut + daftar stop (klik untuk memilih) dan color picker untuk stop terpilih. Warna di-commit tiap gerakan selesai.
+ */
 function FillEditor({ index, fill, resolved, ctx }: { index: number; fill: FillLike; resolved: FillLike; ctx: Ctx }) {
   const kind = fill.type === 'solid' || fill.type === 'linear' || fill.type === 'radial' ? (fill.type as PaintKind) : undefined;
   const stops = Array.isArray(fill.stops) ? (fill.stops as Raw[]) : [];
   const rStops = Array.isArray(resolved.stops) ? (resolved.stops as Raw[]) : stops;
+  const [stop, setStop] = useState(0);
+  const sel = Math.min(stop, Math.max(0, stops.length - 1));
   const edit = (fn: (f: FillLike, r: FillLike) => FillLike | undefined, label: string) => ctx.run((ts) => editFill(ts, index, fn), label);
+  const hexOf = (c: unknown) => (typeof c === 'string' && /^#[0-9a-f]{6}([0-9a-f]{2})?$/i.test(c) ? c : undefined);
   return (
-    <div className="dp-fill-editor">
+    <>
       <Segmented<PaintKind>
         label="Fill type"
+        className="paint-types"
         options={[
-          { value: 'solid', label: 'Solid' },
-          { value: 'linear', label: 'Linear' },
-          { value: 'radial', label: 'Radial' },
+          { value: 'solid', icon: 'paintSolid', title: 'Solid' },
+          { value: 'linear', icon: 'paintLinear', title: 'Linear' },
+          { value: 'radial', icon: 'paintRadial', title: 'Radial' },
         ]}
         value={kind}
         disabled={ctx.disabled || !kind}
         onPick={(k) => edit((f, r) => convertFill(f, r, k), 'Change fill type')}
       />
-      {fill.type === 'solid' && (
-        <PaintRow
-          disabled={ctx.disabled}
-          swatch={<Swatch background={swatchCss(resolved.color)} title="Pick color" disabled={ctx.disabled} pick={(hex) => edit((f, r) => solidColor(f, r, hex), 'Change fill')} />}
-          value={<ColorValue label="Fill color" stored={fill.color} resolved={resolved.color} disabled={ctx.disabled} onHex={(hex) => edit((f, r) => solidColor(f, r, hex), 'Change fill')} token={{ spec: fillColorSpec(index), ctx }} />}
-          extra={isTokenRef(fill.color) ? undefined : <TokenButton spec={fillColorSpec(index)} ctx={ctx} />}
-        />
-      )}
+      {fill.type === 'solid' && <ColorPickerBody key={`solid-${index}`} value={hexOf(resolved.color)} onChange={(hex) => edit((f, r) => solidColor(f, r, hex), 'Change fill')} />}
       {fill.type === 'linear' && (
-        <div className="dp-row">
+        <div className="dp-row paint-angle">
           <Field
             label="Angle"
             state={{ mixed: false, value: fill.angle, resolved: fill.angle }}
@@ -1571,34 +1658,39 @@ function FillEditor({ index, fill, resolved, ctx }: { index: number; fill: FillL
           />
         </div>
       )}
-      {stops.map((s, k) => (
-        <PaintRow
-          key={k}
-          disabled={ctx.disabled}
-          swatch={<Swatch background={swatchCss(rStops[k]?.color)} title="Pick stop color" disabled={ctx.disabled} pick={(hex) => edit((f, r) => editStop(f, r, k, { hex }), 'Change gradient stop')} />}
-          value={<ColorValue label="Stop color" stored={s.color} resolved={rStops[k]?.color} disabled={ctx.disabled} onHex={(hex) => edit((f, r) => editStop(f, r, k, { hex }), 'Change gradient stop')} token={{ spec: stopColorSpec(index, k), ctx }} />}
-          extra={isTokenRef(s.color) ? undefined : <TokenButton spec={stopColorSpec(index, k)} ctx={ctx} />}
-          opacity={
-            <InlineInput
-              label="Stop position"
-              className="dp-opacity"
-              value={typeof s.offset === 'number' ? pctText(s.offset) : ''}
-              disabled={ctx.disabled}
-              onCommit={(t) => {
-                const n = parseNumber(t.replace(/%$/, ''));
-                if (n !== undefined) edit((f, r) => editStop(f, r, k, { offset: n / 100 }), 'Change gradient stop');
-              }}
-            />
-          }
-        />
-      ))}
-    </div>
+      {stops.length > 0 && (
+        <div className="paint-stops">
+          {stops.map((s, k) => (
+            <div key={k} className={`paint-stop${k === sel ? ' selected' : ''}`}>
+              <PaintRow
+                disabled={ctx.disabled}
+                swatch={<Swatch background={swatchCss(rStops[k]?.color)} title={`Edit stop ${k + 1}`} disabled={ctx.disabled} onClick={() => setStop(k)} />}
+                value={<ColorValue label="Stop color" stored={s.color} resolved={rStops[k]?.color} disabled={ctx.disabled} onHex={(hex) => edit((f, r) => editStop(f, r, k, { hex }), 'Change gradient stop')} token={{ spec: stopColorSpec(index, k), ctx }} />}
+                opacity={
+                  <InlineInput
+                    label="Stop position"
+                    className="dp-opacity"
+                    value={typeof s.offset === 'number' ? pctText(s.offset) : ''}
+                    disabled={ctx.disabled}
+                    onCommit={(t) => {
+                      const n = parseNumber(t.replace(/%$/, ''));
+                      if (n !== undefined) edit((f, r) => editStop(f, r, k, { offset: n / 100 }), 'Change gradient stop');
+                    }}
+                  />
+                }
+              />
+            </div>
+          ))}
+        </div>
+      )}
+      {stops.length > 0 && <ColorPickerBody key={`stop-${index}-${sel}`} value={hexOf(rStops[sel]?.color)} onChange={(hex) => edit((f, r) => editStop(f, r, sel, { hex }), 'Change gradient stop')} />}
+    </>
   );
 }
 
 function FillGroup({ targets, ctx }: { targets: DesignTarget[]; ctx: Ctx }) {
   const all = readField(targets, (n) => n.fills);
-  const [open, setOpen] = useState<number | undefined>(undefined);
+  const [open, setOpen] = useState<{ index: number; el: HTMLElement } | undefined>(undefined);
   const [drag, setDrag] = useState<{ from: number; over?: number } | undefined>(undefined);
   const add = <HeaderButton icon="plus" title="Add fill" disabled={ctx.disabled} onClick={() => ctx.run((ts) => addFill(ts), 'Add fill')} />;
   if (all.mixed) {
@@ -1668,7 +1760,7 @@ function FillGroup({ targets, ctx }: { targets: DesignTarget[]; ctx: Ctx }) {
           setOpen(undefined);
           ctx.run((ts) => removeFill(ts, index), 'Remove fill');
         };
-        const toggle = () => setOpen((o) => (o === index ? undefined : index));
+        const toggle = (el: HTMLElement) => setOpen((o) => (o?.index === index ? undefined : { index, el }));
         const isSolid = fill.type === 'solid';
         const editable = isSolid || fill.type === 'linear' || fill.type === 'radial';
         const label =
@@ -1707,7 +1799,11 @@ function FillGroup({ targets, ctx }: { targets: DesignTarget[]; ctx: Ctx }) {
                 )
               }
             />
-            {open === index && editable && <FillEditor index={index} fill={fill} resolved={resolved} ctx={ctx} />}
+            {open?.index === index && editable && (
+              <FloatingPanel anchor={open.el} label="Fill" onClose={() => setOpen(undefined)}>
+                <FillEditor index={index} fill={fill} resolved={resolved} ctx={ctx} />
+              </FloatingPanel>
+            )}
           </div>
         );
       })}
@@ -1948,7 +2044,7 @@ function AppearanceGroup({ targets, ctx }: { targets: DesignTarget[]; ctx: Ctx }
             label="Opacity"
             icon="blend"
             title="Opacity"
-            className="dp-grow"
+            className="dp-grow dp-half"
             state={readField(targets, (n) => n.opacity ?? 1)}
             format={(v) => (typeof v === 'number' ? formatPercent(v) : '')}
             parse={parsePercent}
@@ -2162,6 +2258,8 @@ export type DesignPanelProps = {
   pathEdit?: PathEditPanel | undefined;
   /** Dokumen terkini untuk seksi Theme (spec-viewer-merged-design-tab); ops token lewat `onCommit`. */
   doc: LakarDocument;
+  /** Halaman aktif: seksi Page (warna latar kanvas) saat tidak ada seleksi, paritas Figma. */
+  page?: { id: string; background?: string | undefined } | undefined;
   /** Slug dokumen untuk seksi Export (route /viewer/docs/:slug/export-file). */
   slug: string;
   /** Target ekspor seleksi tunggal (seksi Export); undefined = tanpa seleksi sah. */
@@ -2229,7 +2327,18 @@ function InstanceGroup({ info, disabled, edit }: { info: Extract<ComponentPanel,
   );
 }
 
-export function DesignPanel({ targets, path, editable, fonts, inspectNode, rev, onCommit, align, tokenModes, tokens, component, componentEdit, onExportCode, pathEdit, doc, slug, exportSel, onImportCss, onImportDtcg, importOpen, onToast }: DesignPanelProps) {
+/** Warna halaman aktif untuk bagian "On this page" color picker (memo per rev dokumen). */
+export function DesignPanel(props: DesignPanelProps) {
+  const { doc, page } = props;
+  const colors = useMemo(() => docColors(doc.pages.find((p) => p.id === page?.id) ?? doc.pages[0]), [doc, page?.id]);
+  return (
+    <DocColorsContext.Provider value={colors}>
+      <DesignPanelBody {...props} />
+    </DocColorsContext.Provider>
+  );
+}
+
+function DesignPanelBody({ targets, path, editable, fonts, inspectNode, rev, onCommit, align, tokenModes, tokens, component, componentEdit, onExportCode, pathEdit, doc, page, slug, exportSel, onImportCss, onImportDtcg, importOpen, onToast }: DesignPanelProps) {
   const [menu, setMenu] = useState<{ x: number; y: number } | undefined>(undefined);
   const [picker, setPicker] = useState<{ anchor: HTMLElement; spec: TokenSpec; trigger: HTMLElement | undefined } | undefined>(undefined);
   // Picker ditutup saat seleksi berganti, panel menjadi baca-saja (pratinjau/offline), atau field jangkarnya hilang
@@ -2283,15 +2392,12 @@ export function DesignPanel({ targets, path, editable, fonts, inspectNode, rev, 
   const primary = targets[targets.length - 1];
   if (!primary) {
     return (
+      // Tanpa seleksi (paritas Figma): Page (latar kanvas), Theme (variabel), Export; lalu keyframe dan kode dokumen.
       <div className="inspect design-panel">
-        <div className="panel-empty">
-          <Icon name="pointer" size={20} />
-          <strong>Nothing selected</strong>
-          <span>Select a layer or a board on the canvas to edit its design.</span>
-        </div>
-        <AnimationSection targets={[]} doc={doc} rev={rev} editable={editable} onCommit={onCommit} />
+        {page && <PageSection page={page} editable={editable} onCommit={onCommit} />}
         <ThemeSection doc={doc} rev={rev} editable={editable} onCommit={onCommit} onImportCss={onImportCss} onImportDtcg={onImportDtcg} importOpen={importOpen} onToast={onToast} />
         <ExportSection slug={slug} sel={undefined} />
+        <AnimationSection targets={[]} doc={doc} rev={rev} editable={editable} onCommit={onCommit} />
         <CodeSection sel={undefined} onExportCode={onExportCode} />
       </div>
     );
@@ -2332,7 +2438,18 @@ export function DesignPanel({ targets, path, editable, fonts, inspectNode, rev, 
         : comp?.kind === 'inside'
           ? `${typeLabel} · inside ${comp.instanceName} (${comp.masterName})`
           : `${typeLabel}${parentPath}`;
-  const badgeIcon: IconName = comp?.kind === 'master' ? 'component' : comp?.kind === 'instance' ? 'diamond' : multi && types.size > 1 ? 'layers' : (NODE_ICON[primary.type] ?? 'square');
+  // Judul header (paritas Figma UI3): jenis layer, bukan nama — nama + konteks tetap di tooltip.
+  const headTitle = points
+    ? 'Path'
+    : multi
+      ? types.size === 1
+        ? `${targets.length} ${typeLabel === 'Text' ? 'Texts' : `${typeLabel}s`}`
+        : `${targets.length} layers`
+      : comp?.kind === 'master'
+        ? 'Component'
+        : comp?.kind === 'instance'
+          ? 'Instance'
+          : typeLabel;
   const node = inspectNode && inspectNode.id === primary.id ? inspectNode : undefined;
   const copy = async (format: CopyFormat) => {
     if (!node) return;
@@ -2350,12 +2467,9 @@ export function DesignPanel({ targets, path, editable, fonts, inspectNode, rev, 
     // `readonly` (E6): seluruh kontrol panel di-dim 60% bila keadaan baca-saja nyata (pratinjau versi/offline).
     <div className={`inspect design-panel${editable ? '' : ' readonly'}`}>
       <div className="selection-header">
-        <span className={`type-badge${comp?.kind === 'master' || comp?.kind === 'instance' ? ' component' : ''}`}>
-          <Icon name={badgeIcon} size={14} />
-        </span>
-        <div className="selection-info">
-          <strong>{multi ? `${targets.length} layers` : primary.name}</strong>
-          <span>{subtitle}</span>
+        <div className={`selection-info${comp?.kind === 'master' || comp?.kind === 'instance' ? ' component' : ''}`} title={multi ? subtitle : `${primary.name} · ${subtitle}`}>
+          <strong>{headTitle}</strong>
+          <span className="sr-only">{multi ? subtitle : `${primary.name} · ${subtitle}`}</span>
         </div>
         {!multi && (
           <button
@@ -2370,7 +2484,7 @@ export function DesignPanel({ targets, path, editable, fonts, inspectNode, rev, 
               setMenu({ x: r.right - 160, y: r.bottom + 4 });
             }}
           >
-            <Icon name={copied ? 'check' : 'copy'} size={14} />
+            <Icon name={copied ? 'check' : 'codeXml'} size={14} />
           </button>
         )}
       </div>

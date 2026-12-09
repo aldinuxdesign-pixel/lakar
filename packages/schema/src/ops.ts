@@ -58,6 +58,8 @@ export type DocOp =
   | { op: 'removePage'; id: string }
   /** Ganti nama halaman `id` menjadi `name` (1–100 karakter). Inversnya renamePage ke nama lama. */
   | { op: 'renamePage'; id: string; name: string }
+  /** Warna latar kanvas halaman `id` (hex #RRGGBB/#RRGGBBAA; `null` = latar bawaan). Inversnya nilai lama. */
+  | { op: 'setPageBackground'; id: string; background: string | null }
   /** Pindahkan halaman `id` ke posisi `index` di daftar `pages` (0..n-1). Inversnya movePage ke indeks lama. */
   | { op: 'movePage'; id: string; index: number };
 

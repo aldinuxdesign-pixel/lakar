@@ -27,7 +27,9 @@ import {
   type IconGlyph,
   type LakarDocument,
   type ResolvedDocument,
+  pageBoards,
 } from '@lakar/schema';
+import { boardLike, freeNodesField } from './free-nodes.js';
 import { z } from 'zod';
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -107,7 +109,7 @@ function imageAssetIds(n: unknown, out: Set<string> = new Set()): Set<string> {
 }
 
 /** Board pertama di halaman pertama: default screenshot/export tanpa id. */
-const firstBoardId = (doc: { pages: readonly { children: readonly { id: string }[] }[] }): string | undefined => doc.pages[0]?.children[0]?.id;
+const firstBoardId = (doc: { pages: readonly { children: readonly { id: string; type: string }[] }[] }): string | undefined => doc.pages[0]?.children.find((c) => c.type === 'board')?.id;
 
 // Tanpa `.strict()` seperti dulu (kunci lain diabaikan). Tanpa slug = dokumen fokus viewer, atau dokumen baru.
 // `name` hanya divalidasi bila slug tidak ada: dengan slug, kunci lain diabaikan seperti dulu (AD-4).
@@ -452,8 +454,9 @@ export function buildServer({
   const nodeNotFound = (id: string, slug: string) => notFound(`node ${id} tidak ada di dokumen ${slug}`, 'pakai ID dari created[] execute atau list_boards');
 
   /** Ikon dokumen lama yang tidak dikenal katalog → ICON_UNKNOWN + 3 saran sebelum render (AD-9). */
-  const assertIcons = (board: Parameters<typeof iconRefs>[0]) => {
-    for (const r of iconRefs(board)) icons.canonical(r.lib, r.icon);
+  // Board atau node bebas (v20; dibungkus board semu untuk penelusur ikon).
+  const assertIcons = (board: { type: string; id: string; name: string }) => {
+    for (const r of iconRefs(boardLike(board) as unknown as Parameters<typeof iconRefs>[0])) icons.canonical(r.lib, r.icon);
   };
 
   // Status daemon tanpa sesi (AD-11 `status`): versi, pool render, font, ikon, sesi.
@@ -895,7 +898,7 @@ export function buildServer({
     // Board hug: `height` = tinggi terukur (angka, seperti board fixed) + `heightMode:'hug'`; gagal render → 0.
     const heights = await hugs.ensure(render, resolved);
     const boards = resolved.pages.flatMap((p) =>
-      p.children.map((b) => ({
+      pageBoards(p).map((b) => ({
         id: b.id,
         name: b.name,
         page: p.name,
@@ -912,7 +915,7 @@ export function buildServer({
         childCount: b.children.length,
       })),
     );
-    return ok(reply, { docId: stored.id, slug, rev: stored.rev, boards });
+    return ok(reply, { docId: stored.id, slug, rev: stored.rev, boards, ...freeNodesField(resolved) });
   });
 
   // Inspect node/board (AD-11): properti tersimpan (token apa adanya) + bounds terukur + anak sampai depth.
@@ -922,7 +925,9 @@ export function buildServer({
     const stored = docOf(slug)!;
     const resolved = resolveDocument(stored);
     const hit = locateNode(stored, body.id);
-    const rBoard = hit ? findBoard(resolved, hit.board.id) : undefined;
+    // Akar halaman: board, atau node bebas (v20; dirender sendiri, dibungkus board semu untuk penelusur glyph).
+    const rRoot = hit ? resolved.pages.flatMap((p) => p.children).find((r) => r.id === hit.board.id) : undefined;
+    const rBoard = rRoot ? boardLike(rRoot) : undefined;
     if (!hit || !rBoard) throw nodeNotFound(body.id, slug);
     assertIcons(rBoard);
     // allowGlyphs (AD-8): teks dengan emoji/glyph ikon tetap terukur; temuannya milik layout_check.
@@ -1022,7 +1027,7 @@ export function buildServer({
         );
       }
       boardIds = [body.boardId];
-    } else boardIds = doc.pages.flatMap((p) => p.children.map((b) => b.id));
+    } else boardIds = doc.pages.flatMap((p) => p.children.filter((b) => b.type === 'board').map((b) => b.id));
     for (const id of boardIds) assertIcons(findBoard(doc, id)!);
     const ran = await runCheck(render, doc, boardIds, hugs.known(doc));
     checks.record(stored.id, stored.rev, stored.rev, ran.boards);

@@ -305,3 +305,50 @@ describe('silentPaste (spec-shortcut-latency + spec-paste-raster-image)', () => 
     expect(silentPaste({ kind: 'html', layers: 1, autoLayout: 0, texts: 0, images: 0, vectors: 0, dropped: [] })).toBe(false);
   });
 });
+
+describe('pasteTarget — menempel salinan frame terpilih (paritas Figma)', () => {
+  it('salinan dari frame terpilih → parent-nya; salinan lain → ke dalam frame terpilih', async () => {
+    const { pasteTarget, envelopeIds } = await import('./paste.js');
+    const doc = {
+      pages: [
+        {
+          id: 'P',
+          name: 'P',
+          children: [
+            {
+              id: 'B',
+              type: 'board',
+              name: 'B',
+              children: [{ id: 'F', type: 'frame', name: 'Frame 1', children: [] }],
+            },
+          ],
+        },
+      ],
+    } as never;
+    expect(pasteTarget(doc, ['F'], envelopeIds(JSON.stringify({ $lakar: 1, nodes: [{ id: 'F', type: 'frame' }] })))).toEqual({ parentId: 'B' });
+    expect(pasteTarget(doc, ['F'], envelopeIds(JSON.stringify({ $lakar: 1, nodes: [{ id: 'X', type: 'rect' }] })))).toEqual({ parentId: 'F' });
+    expect(envelopeIds('<svg/>').size).toBe(0);
+  });
+});
+
+describe('pasteTarget — node bebas dan board (v20)', () => {
+  it('seleksi node bebas → halaman; salinan board terpilih → board itu (daemon menaruhnya di sebelah)', () => {
+    const doc = {
+      pages: [
+        {
+          id: 'P',
+          name: 'P',
+          children: [
+            { id: 'B', type: 'board', name: 'B', children: [] },
+            { id: 'R', type: 'rect', name: 'R' },
+            { id: 'T', type: 'text', name: 'T' },
+          ],
+        },
+      ],
+    } as never;
+    expect(pasteTarget(doc, ['R'])).toEqual({ parentId: 'P' });
+    expect(pasteTarget(doc, ['T'], new Set(['T']))).toEqual({ parentId: 'P' });
+    expect(pasteTarget(doc, ['B'], new Set(['B']))).toEqual({ parentId: 'B' });
+    expect(pasteTarget(doc, ['B'])).toEqual({ parentId: 'B' });
+  });
+});

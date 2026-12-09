@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { parseDocument } from '../packages/core/src/index.ts';
 import { IconCatalog } from '../packages/icons/src/index.ts';
-import { type LakarDocument } from '../packages/schema/src/index.ts';
+import { type BoardNode, type LakarDocument } from '../packages/schema/src/index.ts';
 import { generateCode, iconRefs, snakeName } from '../packages/codegen/src/index.ts';
 import { blurRadius } from '../packages/codegen/src/flutter/widgets.ts';
 import { print, str, call, list } from '../packages/codegen/src/flutter/dart.ts';
@@ -16,7 +16,7 @@ const root = fileURLToPath(new URL('..', import.meta.url));
 const corpus = loadDocCorpus().map((d) => ({ label: `v${d.version}-${d.name}`, doc: parseDocument(d.raw) as LakarDocument }));
 const fixtureOf = (name: string) => parseDocument(JSON.parse(readFileSync(join(root, 'tests', 'fixtures', 'codegen', name), 'utf8'))) as LakarDocument;
 const docs = [...corpus, { label: 'komponen', doc: fixtureOf('komponen.lakar.json') }, { label: 'landing', doc: fixtureOf('landing.lakar.json') }, { label: 'interaksi', doc: fixtureOf('interaksi.lakar.json') }];
-const boards = (doc: LakarDocument) => doc.pages.flatMap((p) => p.children);
+const boards = (doc: LakarDocument) => doc.pages.flatMap((p) => p.children as BoardNode[]);
 const glyphsFor = (doc: LakarDocument, nodeId: string) => IconCatalog.load().glyphs(iconRefs(doc, { nodeId }));
 
 function bundle(doc: LakarDocument, opts: { tokens?: boolean } = {}): string {

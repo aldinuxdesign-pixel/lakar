@@ -14,7 +14,7 @@
 // Setiap instance dicek: badan widget hasil ekspansinya harus cocok dengan badan komponen untuk kombinasi itu, dengan
 // lubang hanya di posisi parameter text/warna (nilai lubang menjadi argumen); selain itu di-inline dengan warning
 // `instance-inlined`. Murni.
-import { expandInstances, LakarError, type ComponentDef, type ExpandedChildNode, type LakarDocument } from '@lakar/schema';
+import { expandInstances, LakarError, type ComponentDef, type ExpandedBoardNode, type ExpandedChildNode, type LakarDocument } from '@lakar/schema';
 import { COMBOS_MAX } from '../components.js';
 import { camelName, NameAllocator, pascalName } from '../names.js';
 import { storedIndex, unpositioned, type StoredIndex } from '../tree.js';
@@ -174,7 +174,7 @@ export class FlutterComponents {
     const inst = { type: 'instance', id, name: master.name, componentId: master.id, props, ...(overrides && Object.keys(overrides).length ? { overrides } : {}) };
     const board = { type: 'board', id: this.synthId(), name: 'codegen', x: 0, y: 0, width: 0, height: 0, screen: 'app', children: [...this.masters.values(), inst] };
     const doc = { ...this.doc, pages: [{ id: this.synthId(), name: 'codegen', children: [board] }] } as unknown as LakarDocument;
-    const n = expandInstances(doc).pages[0]!.children[0]!.children.find((c) => c.id === id);
+    const n = (expandInstances(doc).pages[0]!.children[0] as ExpandedBoardNode).children.find((c) => c.id === id);
     return n ? relabel(n, id, master.id) : null;
   }
 

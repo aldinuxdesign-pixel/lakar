@@ -12,7 +12,7 @@ import { iconRefs, vectorToSvg } from '@lakar/render';
 import { homedir } from 'node:os';
 import { stat, writeFile } from 'node:fs/promises';
 import { basename, isAbsolute, join, resolve } from 'node:path';
-import { ANIMATION_PRESETS, LakarError, SLUG_PATTERN, findBoard, resolveDocument, type IconGlyph, type LakarDocument, type ResolvedDocument } from '@lakar/schema';
+import { ANIMATION_PRESETS, LakarError, SLUG_PATTERN, findBoard, pageBoards, resolveDocument, type IconGlyph, type LakarDocument, type ResolvedDocument } from '@lakar/schema';
 import { z } from 'zod';
 import { notFound } from './errors.js';
 import { locateNode } from './inspect.js';
@@ -204,7 +204,7 @@ export function registerExportRoutes(app: FastifyInstance, { docs, store, render
       }
     }
     const doc = resolveDocument(stored);
-    const board = boardRaw === undefined ? doc.pages[0]?.children[0] : findBoard(doc, boardRaw);
+    const board = boardRaw === undefined ? doc.pages.flatMap((p) => pageBoards(p))[0] : findBoard(doc, boardRaw);
     if (!board) throw notFound(`board ${String(boardRaw ?? '(pertama)')} tidak ada di dokumen ${slug}${rev !== undefined ? ` r${rev}` : ''}`, 'pilih board dari versi itu');
     for (const ref of iconRefs(board)) icons.canonical(ref.lib, ref.icon);
     const png = await render.screenshot(doc, board.id);
