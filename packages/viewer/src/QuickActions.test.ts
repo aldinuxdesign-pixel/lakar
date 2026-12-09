@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { filterQuick, type QuickItem } from './QuickActions.js';
+import { filterQuick, type QuickItem } from './quickFilter.js';
 import { viewShortcut } from './editActions.js';
 
 const item = (id: string, label: string, group = 'Actions'): QuickItem => ({ id, label, group, run: () => undefined });
