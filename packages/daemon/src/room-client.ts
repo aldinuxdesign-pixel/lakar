@@ -13,7 +13,7 @@
 // Protokol wire diduplikasi tipis dari services/sync/src/protocol.ts (sama seperti sync-client.ts):
 // daemon tidak bergantung pada paket @lakar/sync (arah dependensi EDGES), hanya pada `ws`.
 import WebSocket from 'ws';
-import { ErrorCode, LAKAR_VERSION, LakarDocument, LakarError, SCHEMA_VERSION, type ApiResult, type DocOp } from '@lakar/schema';
+import { ErrorCode, LAKAR_VERSION, LakarDocument, LakarError, OPS_MAX, SCHEMA_VERSION, type ApiResult, type DocOp } from '@lakar/schema';
 import { DocTransport, applySeeded, type CommitBuild, type DocCommitOutcome, type DocTransportBackend, type DocTransportOptions } from './doc-transport.js';
 
 // ---------------------------------------------------------------------------
@@ -137,6 +137,99 @@ export const sanitizePeerName = (name: string | undefined): string | undefined =
     .trim();
   return v || undefined;
 };
+
+
+// ---------------------------------------------------------------------------
+// Validasi bentuk pesan server. Server sync adalah peer tepercaya-relatif, tetapi schemaVersion room bisa
+// maju dan token share membuat jaringan peer berada dalam model ancaman; pesan berbentuk salah harus di-drop,
+// bukan mengalir sebagai undefined ke state UI/replika.
+// ---------------------------------------------------------------------------
+
+const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+const isStr = (v: unknown, max = 512): v is string => typeof v === 'string' && v.length > 0 && v.length <= max;
+const isRev = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
+const isId = (v: unknown): v is string => isStr(v, 200);
+const isPresenceSize = (v: unknown): boolean => {
+  try {
+    const j = JSON.stringify(v);
+    return typeof j === 'string' && j.length <= PRESENCE_JSON_MAX;
+  } catch {
+    return false;
+  }
+};
+
+function validPeer(v: unknown): RoomPeer | undefined {
+  if (!isObj(v) || !isId(v.peerId) || !isStr(v.name, 200)) return undefined;
+  if (v.kind !== 'human' && v.kind !== 'agent') return undefined;
+  if (v.access !== 'edit' && v.access !== 'view') return undefined;
+  const out: RoomPeer = { peerId: v.peerId, name: v.name, kind: v.kind, access: v.access };
+  if (v.presence !== undefined && isPresenceSize(v.presence)) out.presence = v.presence;
+  if (Array.isArray(v.locks)) {
+    const locks = v.locks.filter((x): x is string => isId(x)).slice(0, 200);
+    if (locks.length) out.locks = locks;
+  }
+  return out;
+}
+
+function validRefs(v: unknown): Record<string, string> {
+  if (!isObj(v)) return {};
+  const out: Record<string, string> = {};
+  for (const [k, x] of Object.entries(v).slice(0, 200)) if (isId(k) && isId(x)) out[k] = x;
+  return out;
+}
+
+function validNodeIds(v: unknown): string[] | undefined {
+  if (!Array.isArray(v) || v.length > 500) return undefined;
+  const ids = v.filter((x): x is string => isId(x));
+  return ids.length === v.length ? ids : undefined;
+}
+
+/** Parse + validasi batas luar pesan JSON server. `doc`/`ops` tetap divalidasi schema/core di titik konsumsi. */
+export function parseServerMessage(raw: unknown): ServerMessage | undefined {
+  let v: unknown;
+  try {
+    v = JSON.parse(String(raw));
+  } catch {
+    return undefined;
+  }
+  if (!isObj(v) || typeof v.type !== 'string') return undefined;
+  switch (v.type) {
+    case 'welcome': {
+      if (!isId(v.peerId) || !isRev(v.rev) || !isObj(v.doc) || !Array.isArray(v.peers) || v.peers.length > 500) return undefined;
+      const peers = v.peers.map(validPeer).filter((x): x is RoomPeer => x !== undefined);
+      return { type: 'welcome', peerId: v.peerId, rev: v.rev, doc: v.doc, peers };
+    }
+    case 'peer_join': {
+      const peer = validPeer(v.peer);
+      return peer ? { type: 'peer_join', peer } : undefined;
+    }
+    case 'peer_leave':
+      return isId(v.peerId) ? { type: 'peer_leave', peerId: v.peerId } : undefined;
+    case 'ack':
+      if (!isRev(v.rev) || !Array.isArray(v.created) || v.created.length > 500 || !isStr(v.seed, 200) || !isStr(v.at, 100)) return undefined;
+      return { type: 'ack', rev: v.rev, refs: validRefs(v.refs), created: v.created, seed: v.seed, at: v.at };
+    case 'ops':
+      if (!isRev(v.rev) || !Array.isArray(v.ops) || v.ops.length > OPS_MAX || !isStr(v.seed, 200) || !isStr(v.at, 100) || !isObj(v.from) || !isId(v.from.peerId) || typeof v.from.name !== 'string' || typeof v.from.kind !== 'string') return undefined;
+      return { type: 'ops', rev: v.rev, ops: v.ops as DocOp[], seed: v.seed, at: v.at, from: { peerId: v.from.peerId, name: v.from.name.slice(0, 200), kind: v.from.kind.slice(0, 50) } };
+    case 'rejected':
+      return isRev(v.rev) ? { type: 'rejected', rev: v.rev } : undefined;
+    case 'opError':
+      if (!isObj(v.error) || !isStr(v.error.code, 100) || typeof v.error.message !== 'string' || v.error.message.length > 2000) return undefined;
+      return { type: 'opError', error: { code: v.error.code, message: v.error.message, hint: typeof v.error.hint === 'string' ? v.error.hint.slice(0, 1000) : undefined } };
+    case 'peer':
+      return isId(v.peerId) ? { type: 'peer', peerId: v.peerId, presence: v.presence } : undefined;
+    case 'locked': {
+      const nodeIds = validNodeIds(v.nodeIds);
+      return nodeIds ? { type: 'locked', peerId: isId(v.peerId) ? v.peerId : undefined, by: isId(v.by) ? v.by : undefined, nodeIds } : undefined;
+    }
+    case 'unlocked': {
+      const nodeIds = validNodeIds(v.nodeIds);
+      return nodeIds && isId(v.peerId) ? { type: 'unlocked', peerId: v.peerId, nodeIds } : undefined;
+    }
+    default:
+      return undefined;
+  }
+}
 
 
 /** Batas ukuran payload presence satu peer (ephemeral; dokumen/ops tidak dibatasi di sini). */
@@ -296,12 +389,13 @@ export class RoomClient implements DocTransportBackend {
   }
 
   async #onMessage(raw: unknown): Promise<void> {
-    let msg: ServerMessage;
+    let msg: ServerMessage | undefined;
     try {
-      msg = JSON.parse(String(raw)) as ServerMessage;
+      msg = parseServerMessage(raw);
     } catch {
       return;
     }
+    if (!msg) return;
     switch (msg.type) {
       case 'welcome': {
         // Dokumen room dipastikan skema terkini oleh server (create menolak versi lama); validasi
