@@ -7,7 +7,7 @@
 // + satu entri riwayat. SVG/HTML mentah tidak pernah disimpan. HTML dirender di halaman Chromium terisolasi
 // (`paste/html-page.ts`, lewat port `HtmlSnapshotter`) sebelum kunci dokumen diambil. Tanpa render/check board.
 import type { FastifyInstance } from 'fastify';
-import { touchedBoards } from '@lakar/check';
+import { touchedRoots } from '@lakar/check';
 import { IdAllocator, applyOps, remapIdsDeep, transact, type DocumentLocks } from '@lakar/core';
 import { LakarError, OPS_MAX, SESSION_HEADER, SLUG_PATTERN, resolveDocument, type AnyNode, type DocOp, type LakarDocument } from '@lakar/schema';
 import { z } from 'zod';
@@ -110,6 +110,10 @@ function placeRoot(root: Record<string, unknown>, parent: ParentLike, at: { x?: 
     root.x = placeAt(at.x, root.x, own(root.width, size?.width));
     root.y = placeAt(at.y, root.y, own(root.height, size?.height));
     delete root.constraints;
+    // Node bebas tidak boleh ber-ukuran fill (tidak ada parent). Ukuran terukur import dipakai bila ada;
+    // selain itu fill menjadi hug supaya paste internal tetap valid (bukan gagal schema).
+    if (root.width === 'fill') root.width = size?.width ?? 'hug';
+    if (root.height === 'fill') root.height = size?.height ?? 'hug';
     return;
   }
   const absolute = parent.type === 'board' || (parent.type === 'frame' && (parent.layout ?? 'none') === 'none');
@@ -705,7 +709,7 @@ async function commitPaste(opts: PasteRoutesOptions, slug: string, body: PasteBo
       for (const a of imported.assets) await writeAsset(opts.dataDir, a.bytes);
     }
     const r = await room.client.commitOps(ops, description);
-    const boards = touchedBoards(resolveDocument(current!), resolveDocument(r.doc));
+    const boards = touchedRoots(resolveDocument(current!), resolveDocument(r.doc));
     const refs = rootId ? { ...r.refs, [ROOT_REF]: rootId } : r.refs;
     return { doc: r.doc, created: r.created, inverse: r.inverse, refs, nodeId: refs[ROOT_REF]!, boards, report: imported.report };
   }
@@ -720,7 +724,7 @@ async function commitPaste(opts: PasteRoutesOptions, slug: string, body: PasteBo
     }
     const committed = await transact(current!, { sessionId: actor.sessionId, description }, (tx) => applyOps(tx, ops));
     const entry = committed.entry!;
-    const boards = touchedBoards(resolveDocument(current!), resolveDocument(committed.doc));
+    const boards = touchedRoots(resolveDocument(current!), resolveDocument(committed.doc));
     await opts.store.commit(slug, committed.doc, { ...entry, ...authorOf(actor) });
     opts.docs.set(slug, committed.doc);
     // Hook tulis agen tunggal (undo + dasar visual_diff), spec-agent-visual-diff X1.
@@ -765,7 +769,7 @@ export function registerPasteRoutes(app: FastifyInstance, opts: PasteRoutesOptio
         boards: r.boards,
         report: r.report,
         // Target tulis (spec-agent-open-doc), sama dengan execute.
-        target: { slug, name: slug, boardIds: r.doc.pages.flatMap((p) => p.children.map((b) => b.id)) },
+        target: { slug, name: slug, boardIds: r.doc.pages.flatMap((p) => p.children.filter((b) => b.type === 'board').map((b) => b.id)) },
       },
     });
   });

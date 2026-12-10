@@ -986,7 +986,7 @@ export const NodeInput = z.discriminatedUnion('type', [
 ] as unknown as [typeof TextInput, ...(typeof TextInput)[]]) as unknown as z.ZodType<NodeInput>;
 
 export const Page = stored.page as unknown as z.ZodType<{ id: string; name: string; background?: string; children: PageChild[] }>;
-export type Page = { id: string; name: string; children: PageChild[] };
+export type Page = { id: string; name: string; background?: string; children: PageChild[] };
 
 // ---------------------------------------------------------------------------
 // Komentar canvas (v10, epic kolaborasi-agen; fixRequest v11, spec-comment-to-fix)

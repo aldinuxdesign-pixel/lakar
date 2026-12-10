@@ -427,6 +427,20 @@ describe('paste clipboard Lakar ke halaman (node bebas v20) dan paste di tempat'
     expect((d3.pages[0]!.children as unknown as { name: string; x: number; y: number }[]).filter((c) => c.name === 'Free').map((c) => [c.x, c.y])).toContainEqual([460, 475]);
   });
 
+
+  it('layer fill dari board yang ditempel ke halaman dinormalkan ke hug (node bebas tidak boleh fill)', async () => {
+    const { doc, create, ops, paste } = await setup();
+    const { slug, board } = await create('free-fill-paste');
+    await ops(slug, [{ op: 'add', parentId: board, node: { type: 'frame', name: 'Fill', layout: 'column', width: 'fill', height: 'fill' } }]);
+    const d1 = await doc(slug);
+    const fill = ((d1.pages[0]!.children[0] as unknown as Raw).children as Raw[]).find((c) => c.name === 'Fill')!;
+    const r = await paste(slug, d1.pages[0]!.id, envelope(d1, [fill.id]));
+    expect(r.statusCode, r.body).toBe(200);
+    const copy = stored(await doc(slug), r.json().data.nodeId)!;
+    expect(copy).toMatchObject({ type: 'frame', position: 'absolute', width: 'hug', height: 'hug' });
+    expect(copy.constraints).toBeUndefined();
+  });
+
   it('salinan absolut yang muat di board ditempel di posisi asalnya (bukan di tengah)', async () => {
     const { doc, create, ops, paste } = await setup();
     const { slug } = await create('inplace-paste');
