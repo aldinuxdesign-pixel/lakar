@@ -138,6 +138,40 @@ export const sanitizePeerName = (name: string | undefined): string | undefined =
   return v || undefined;
 };
 
+
+/** Batas ukuran payload presence satu peer (ephemeral; dokumen/ops tidak dibatasi di sini). */
+export const PRESENCE_JSON_MAX = 16 * 1024;
+/** Batas pesan presence per peer: klien viewer normal mengirim ≈20 Hz; 30 Hz memberi ruang tetapi menghentikan flood. */
+export const PRESENCE_RATE_MAX = 30;
+export const PRESENCE_RATE_WINDOW_MS = 1000;
+
+/** Payload presence cukup kecil untuk disimpan/diteruskan UI? (presence ephemeral, jadi payload besar dibuang). */
+export function presenceWithinLimit(presence: unknown): boolean {
+  if (presence === undefined) return false;
+  try {
+    return (JSON.stringify(presence)?.length ?? 0) <= PRESENCE_JSON_MAX;
+  } catch {
+    return false;
+  }
+}
+
+/** Rate limiter token-window sederhana per peer untuk pesan presence masuk. */
+export class PresenceRateLimiter {
+  readonly #hits = new Map<string, number[]>();
+  constructor(private readonly now: () => number = () => Date.now()) {}
+  allow(peerId: string): boolean {
+    const t = this.now();
+    const hits = (this.#hits.get(peerId) ?? []).filter((x) => t - x < PRESENCE_RATE_WINDOW_MS);
+    if (hits.length >= PRESENCE_RATE_MAX) {
+      this.#hits.set(peerId, hits);
+      return false;
+    }
+    hits.push(t);
+    this.#hits.set(peerId, hits);
+    return true;
+  }
+}
+
 /**
  * `RoomClient` menjaga replika dokumen room dan menjadi `DocTransportBackend` bagi `backend`
  * (DocTransport): route `/execute`, `/pages`, `/comments`, `/analyze`, `/viewer/undo|redo`,
@@ -169,6 +203,7 @@ export class RoomClient implements DocTransportBackend {
   /** Penunggu `waitReady()` (resolve saat welcome, reject saat fatal). */
   readonly #readyWaiters: { resolve: () => void; reject: (e: Error) => void }[] = [];
   readonly #startedAt = new Date();
+  readonly #presenceRate = new PresenceRateLimiter();
 
   constructor(url: string, token: string, options: RoomClientOptions = {}) {
     if (!token) throw new Error('klien room butuh capability token room (field `token` untuk edit, `viewToken` untuk baca)');
@@ -422,6 +457,9 @@ export class RoomClient implements DocTransportBackend {
         this.#opts.hooks?.onPeers?.([...this.#peers.values()], this.#connected);
         return;
       case 'peer': {
+        // Presence ephemeral dan tidak dipercaya: payload raksasa/flood dibuang di tepi klien sebelum
+        // ActivityBus/React menyimpannya. Pesan dokumen/ops tidak lewat jalur ini.
+        if (!presenceWithinLimit(msg.presence) || !this.#presenceRate.allow(msg.peerId)) return;
         const p = this.#peers.get(msg.peerId);
         if (p) p.presence = msg.presence;
         this.#opts.hooks?.onPresence?.(msg.peerId, msg.presence);
