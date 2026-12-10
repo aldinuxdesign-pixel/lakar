@@ -3,6 +3,7 @@
 // {joined, connected, peers, presence, self} untuk chip title bar dan kursor peer di Canvas.
 import { useEffect, useSyncExternalStore } from 'react';
 import { activityHub, type HubListener } from './activity';
+import { sanitizePeerDisplayName } from '@lakar/schema';
 import { api, type RoomPeer } from './api';
 
 /** Prefiks slug room — sama dengan `ROOM_SLUG_PREFIX` di daemon (slug lokal boleh berawalan sama → `joined` penentunya). */
@@ -118,7 +119,7 @@ export function useRoomPeers(slug: string | undefined): RoomPeerState {
 export function peerViews(state: RoomPeerState): PeerView[] {
   return state.peers
     .filter((p) => p.peerId !== state.self)
-    .map((p, i) => ({ ...p, color: PEER_COLORS[i % PEER_COLORS.length]! }));
+    .map((p, i) => ({ ...p, name: sanitizePeerDisplayName(p.name) ?? 'Peer', color: PEER_COLORS[i % PEER_COLORS.length]! }));
 }
 
 /** Reset store (untuk tes). */

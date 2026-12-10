@@ -22,7 +22,7 @@ import {
   SCHEMA_VERSION,
   SLUG_PATTERN,
   errorMessage,
-  findBoard,
+  findRoot,
   resolveDocument,
   seededRandom,
   type ApiResult,
@@ -356,8 +356,8 @@ export class DocTransport {
     const body = this.#parse(InspectBody, rawBody, `kirim {id, depth?} (depth 0–6, default ${INSPECT_DEPTH_DEFAULT})`);
     const stored = this.#doc();
     const hit = locateNode(stored, body.id);
-    // Paritas daemon: node ada tapi board pemiliknya gagal resolve → NOT_FOUND yang sama.
-    if (!hit || !findBoard(resolveDocument(stored), hit.board.id)) {
+    // Paritas daemon: akar halaman pemiliknya harus ada (board atau node bebas v20); selain itu → NOT_FOUND yang sama.
+    if (!hit || !findRoot(resolveDocument(stored), hit.board.id)) {
       throw notFound(`node ${body.id} tidak ada di dokumen ${slug}`, 'pakai ID dari created[] execute atau list_boards');
     }
     // Bounds butuh render — mode server mengirim pohon apa adanya (tanpa `bounds`).

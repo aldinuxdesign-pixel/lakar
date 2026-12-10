@@ -12,6 +12,7 @@ export * from './components.js';
 export * from './content-rules.js';
 export * from './contrast-rules.js';
 export * from './design-tokens.js';
+export * from './display.js';
 export * from './errors.js';
 export * from './findings.js';
 export * from './glyphs.js';

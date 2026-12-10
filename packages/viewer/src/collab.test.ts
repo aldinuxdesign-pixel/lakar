@@ -98,7 +98,7 @@ describe('peer locks', () => {
         { op: 'setTokens', tokens: {} },
         { op: 'remove', id: 'A' },
       ]),
-    ).toEqual(['A', 'I/x/y', 'I']);
+    ).toEqual(['A', 'I/x/y', 'I', 'F']);
   });
 
   it('finds the peer that blocks an edit', () => {
@@ -113,5 +113,29 @@ describe('peer locks', () => {
     expect(lockedText('Rina')).toBe('Rina is editing this layer. Try again in a moment.');
     expect(lockedText('  ')).toBe('Someone is editing this layer. Try again in a moment.');
     expect(lockedText(undefined)).toMatch(/^Someone /);
+  });
+});
+
+
+describe('opTargets parentId dan sanitasi presence', () => {
+  it('marks add/insert/move container targets, including composite slots, but not @refs or page null', () => {
+    expect(opTargets([
+      { op: 'add', parentId: 'F', node: {}, ref: 'n' },
+      { op: 'insert', parentId: 'I/slot', index: 0, node: {} },
+      { op: 'move', id: 'M', parentId: 'G' },
+      { op: 'move', id: '@x', parentId: null },
+    ])).toEqual(['F', 'I/slot', 'I', 'M', 'G']);
+  });
+
+  it('holds edits into a locked frame and moves of a locked node', () => {
+    const owners = lockOwners([{ peerId: 'p1', name: 'Rina', color: '#fff', locks: ['F'] }]);
+    expect(lockConflict([{ op: 'add', parentId: 'F', node: {}, ref: 'n' }], owners)?.peerId).toBe('p1');
+    expect(lockConflict([{ op: 'insert', parentId: 'F', index: 0, node: {} }], owners)?.peerId).toBe('p1');
+    expect(lockConflict([{ op: 'move', id: 'M', parentId: 'F' }], owners)?.peerId).toBe('p1');
+    expect(lockConflict([{ op: 'move', id: 'F', parentId: null }], owners)?.peerId).toBe('p1');
+  });
+
+  it('sanitizes cursor chat control/bidi characters and whitespace', () => {
+    expect(parsePresence({ chat: '  hi\u202e\u0007  there  ' }).chat).toBe('hi there');
   });
 });

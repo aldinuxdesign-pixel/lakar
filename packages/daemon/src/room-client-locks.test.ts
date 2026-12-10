@@ -1,7 +1,7 @@
 // Lock node milik peer di klien room: welcome/peer_join membawa `locks`, siaran `locked`/`unlocked` memutakhirkannya
 // lewat `onPeers`, dan penolakan ops karena lock membawa `detailCode` NODE_LOCKED. Server sync tiruan (ws) mengikuti
 // protokol yang dicerminkan room-client.ts.
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { createDocument } from '@lakar/core';
 import { LakarError } from '@lakar/schema';
@@ -66,6 +66,22 @@ async function connect(others: RoomPeer[]) {
   await client.waitReady();
   return { client, server, events, ws: await server.socket() };
 }
+
+describe('RoomClient presence admission', () => {
+  it('presence in welcome and peer_join consumes the shared connection bucket', async () => {
+    const crowd: RoomPeer[] = Array.from({ length: 241 }, (_, i) => ({ peerId: `p${i}`, name: `P${i}`, kind: 'human', access: 'edit', presence: { cursor: { x: i, y: 0 } } }));
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(1_000);
+    try {
+      const { client, events, ws } = await connect(crowd);
+      expect(client.peerList.filter((p) => p.presence !== undefined)).toHaveLength(240);
+      ws.send(JSON.stringify({ type: 'peer_join', peer: { peerId: 'late', name: 'Late', kind: 'human', access: 'edit', presence: { cursor: { x: 1, y: 1 } } } }));
+      const peers = await peersWhere(events, (p) => p.some((x) => x.peerId === 'late'));
+      expect(peers.find((p) => p.peerId === 'late')?.presence).toBeUndefined();
+    } finally {
+      clock.mockRestore();
+    }
+  });
+});
 
 describe('RoomClient peer locks', () => {
   it('keeps locks from welcome and peer_join, dropping malformed ids', async () => {

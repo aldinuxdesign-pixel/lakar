@@ -423,6 +423,32 @@ describe('POST /viewer/docs/:slug/export (aplikasi 2)', () => {
     expect(gone.json().error.code).toBe('NOT_FOUND');
   });
 
+  it('node bebas: rect/frame/path dan turunan frame bebas bisa diekspor', async () => {
+    const dataDir = await mkdtemp(join(root, 'export-free-'));
+    const { app } = buildServer({ config: { ...baseConfig, port: 0, dataDir }, render: sizedRender });
+    const post = (payload: unknown) => app.inject({ method: 'POST', url: '/viewer/docs/my-landing/export', payload: payload as object });
+    let ids: string[] = [];
+    let inside = '';
+    const committed = await transact(createDocument(), { sessionId: 'test', description: 'seed' }, (tx) => {
+      ids = [
+        tx.add(null, { type: 'rect', name: 'Free Rect', position: 'absolute', x: 1500, y: 0, width: 120, height: 90 }),
+        tx.add(null, { type: 'frame', name: 'Free Frame', position: 'absolute', x: 1700, y: 0, width: 200, height: 150 }),
+        tx.add(null, { type: 'path', name: 'Free Path', position: 'absolute', x: 2000, y: 0, width: 24, height: 24, d: 'M0 0h24v24z', viewBox: [0, 0, 24, 24], fills: [{ type: 'solid', color: '#000000' }] }),
+      ];
+      inside = tx.add(ids[1]!, { type: 'rect', name: 'Inside', position: 'absolute', x: 10, y: 10, width: 50, height: 40 });
+    });
+    await mkdir(join(dataDir, 'docs'), { recursive: true });
+    await writeFile(join(dataDir, 'docs', 'my-landing.lakar.json'), JSON.stringify(committed.doc));
+    for (const id of ids) {
+      const r = await post({ boardId: id, scale: 1 });
+      expect(r.statusCode, `${id}: ${r.body}`).toBe(200);
+      expect(calls.at(-1)).toEqual({ boardId: id, opts: { scale: 1 } });
+    }
+    const child = await post({ boardId: ids[1], nodeId: inside, scale: 2 });
+    expect(child.statusCode, child.body).toBe(200);
+    expect(calls.at(-1)).toEqual({ boardId: ids[1], opts: { scale: 2, nodeId: inside } });
+  });
+
   it('body tidak valid (scale 3, tanpa boardId) → 400 SCHEMA_INVALID', async () => {
     const t = await exportSetup();
     expect((await t.post('/viewer/docs/my-landing/export', { boardId: t.boardId, scale: 3 })).statusCode).toBe(400);
@@ -774,15 +800,20 @@ describe('POST /viewer/docs/:slug/export-file (seksi Export tab Design)', () => 
     const outDir = await mkdtemp(join(root, 'exfile-out-'));
     const { app } = buildServer({ config: { ...baseConfig, port: 0, dataDir }, render: renderPort });
     const post = (payload: unknown) => app.inject({ method: 'POST', url: '/viewer/docs/my-landing/export-file', payload: payload as object });
+    let freeRect = '', freeFrame = '', freePath = '', freeInside = '';
     const committed = await transact(createDocument(), { sessionId: 'test', description: 'seed' }, (tx) => {
       const b = tx.add(null, { type: 'board', name: 'Desktop', x: 0, y: 0, width: 1440, height: 900, screen: 'landing' });
       tx.add(b, { type: 'frame', name: 'Card', position: 'absolute', x: 20, y: 30, width: 100, height: 80 });
       tx.add(b, { type: 'path', name: 'Icon', position: 'absolute', x: 0, y: 0, width: 24, height: 24, d: 'M0 0h24v24z', viewBox: [0, 0, 24, 24], fills: [{ type: 'solid', color: '#000000' }] });
+      freeRect = tx.add(null, { type: 'rect', name: 'Free Rect', position: 'absolute', x: 1500, y: 0, width: 120, height: 90 });
+      freeFrame = tx.add(null, { type: 'frame', name: 'Free Frame', position: 'absolute', x: 1700, y: 0, width: 200, height: 150 });
+      freeInside = tx.add(freeFrame, { type: 'rect', name: 'Inside', position: 'absolute', x: 10, y: 10, width: 50, height: 40 });
+      freePath = tx.add(null, { type: 'path', name: 'Free Path', position: 'absolute', x: 2000, y: 0, width: 24, height: 24, d: 'M0 0h24v24z', viewBox: [0, 0, 24, 24], fills: [{ type: 'solid', color: '#000000' }] });
     });
     await mkdir(join(dataDir, 'docs'), { recursive: true });
     await writeFile(join(dataDir, 'docs', 'my-landing.lakar.json'), JSON.stringify(committed.doc));
     const kids = (committed.doc.pages[0]!.children[0] as BoardNode).children!;
-    return { app, post, outDir, boardId: committed.doc.pages[0]!.children[0]!.id, cardId: kids[0]!.id, iconId: kids[1]!.id };
+    return { app, post, outDir, boardId: committed.doc.pages[0]!.children[0]!.id, cardId: kids[0]!.id, iconId: kids[1]!.id, freeRect, freeFrame, freePath, freeInside };
   }
 
   it('png: byte render ditulis ke dir/name.png; respons path; konflik nama → suffix -1', async () => {
@@ -819,6 +850,16 @@ describe('POST /viewer/docs/:slug/export-file (seksi Export tab Design)', () => 
     const t = await fileSetup();
     const r404 = await t.post({ boardId: t.boardId, nodeId: 'nope', scale: 1, format: 'png', dir: t.outDir, name: 'x' });
     expect(r404.statusCode).toBe(404);
+  });
+
+  it('node bebas dan turunannya → png tertulis', async () => {
+    const t = await fileSetup();
+    for (const [n, id] of [t.freeRect, t.freeFrame, t.freePath].entries()) {
+      const r = await t.post({ boardId: id, scale: 1, format: 'png', dir: t.outDir, name: `free-${n}` });
+      expect(r.statusCode, `${id}: ${r.body}`).toBe(200);
+      expect(existsSync(r.json().data.path)).toBe(true);
+    }
+    expect((await t.post({ boardId: t.freeFrame, nodeId: t.freeInside, scale: 1, format: 'png', dir: t.outDir, name: 'free-child' })).statusCode).toBe(200);
   });
 
   it('mp4: parameter video diteruskan ke RenderPort dan byte ditulis; timing pada png → 400', async () => {
@@ -890,16 +931,21 @@ describe('POST /viewer/docs/:slug/export-download (unduhan browser, spec-viewer-
     const config = { ...baseConfig, port: 0, dataDir, ...(exportDeadlineMs !== undefined ? { exportDeadlineMs } : {}) };
     const { app } = buildServer({ config, render: renderPort });
     const post = (payload: unknown, slug = 'my-landing') => app.inject({ method: 'POST', url: `/viewer/docs/${slug}/export-download`, payload: payload as object });
+    let freeRect = '', freeFrame = '', freePath = '', freeInside = '';
     const committed = await transact(createDocument(), { sessionId: 'test', description: 'seed' }, (tx) => {
       const b = tx.add(null, { type: 'board', name: 'Desktop', x: 0, y: 0, width: 1440, height: 900, screen: 'landing' });
       tx.add(b, { type: 'frame', name: 'Card', position: 'absolute', x: 20, y: 30, width: 100, height: 80 });
       tx.add(b, { type: 'path', name: 'Icon', position: 'absolute', x: 0, y: 0, width: 24, height: 24, d: 'M0 0h24v24z', viewBox: [0, 0, 24, 24], fills: [{ type: 'solid', color: '#000000' }] });
+      freeRect = tx.add(null, { type: 'rect', name: 'Free Rect', position: 'absolute', x: 1500, y: 0, width: 120, height: 90 });
+      freeFrame = tx.add(null, { type: 'frame', name: 'Free Frame', position: 'absolute', x: 1700, y: 0, width: 200, height: 150 });
+      freeInside = tx.add(freeFrame, { type: 'rect', name: 'Inside', position: 'absolute', x: 10, y: 10, width: 50, height: 40 });
+      freePath = tx.add(null, { type: 'path', name: 'Free Path', position: 'absolute', x: 2000, y: 0, width: 24, height: 24, d: 'M0 0h24v24z', viewBox: [0, 0, 24, 24], fills: [{ type: 'solid', color: '#000000' }] });
       tx.add(b, { type: 'text', name: 'Label', position: 'absolute', x: 0, y: 0, width: 50, height: 12, content: 'halo', size: 12 });
     });
     await mkdir(join(dataDir, 'docs'), { recursive: true });
     await writeFile(join(dataDir, 'docs', 'my-landing.lakar.json'), JSON.stringify(committed.doc));
     const kids = (committed.doc.pages[0]!.children[0] as BoardNode).children!;
-    return { app, post, boardId: committed.doc.pages[0]!.children[0]!.id, cardId: kids[0]!.id, iconId: kids[1]!.id, textId: kids[2]!.id };
+    return { app, post, boardId: committed.doc.pages[0]!.children[0]!.id, cardId: kids[0]!.id, iconId: kids[1]!.id, textId: kids[2]!.id, freeRect, freeFrame, freePath, freeInside };
   }
 
   it('satu baris png → byte render mentah + content-type/disposition/nama dari name+suffix', async () => {
@@ -942,6 +988,18 @@ describe('POST /viewer/docs/:slug/export-download (unduhan browser, spec-viewer-
     expect(svg.headers['content-disposition']).toBe('attachment; filename="icon.svg"');
     const uni = await t.post({ boardId: t.boardId, nodeId: t.iconId, name: 'Ikon é/', exports: [{ scale: 1, format: 'svg', suffix: '' }] });
     expect(uni.headers['content-disposition']).toBe(`attachment; filename="Ikon ?-.svg"; filename*=UTF-8''${encodeURIComponent('Ikon é-.svg')}`);
+  });
+
+  it('node bebas dan turunannya → baris png terunduh', async () => {
+    const t = await dlSetup();
+    for (const id of [t.freeRect, t.freeFrame, t.freePath]) {
+      const r = await t.post({ boardId: id, exports: [{ scale: 1, format: 'png', suffix: '' }] });
+      expect(r.statusCode, `${id}: ${r.body}`).toBe(200);
+      expect(r.headers['content-type']).toBe('image/png');
+    }
+    const child = await t.post({ boardId: t.freeFrame, nodeId: t.freeInside, exports: [{ scale: 2, format: 'png', suffix: '' }] });
+    expect(child.statusCode, child.body).toBe(200);
+    expect(new Uint8Array(child.rawPayload)).toEqual(pngOf(200, 160));
   });
 
   it('body salah (exports kosong / scale 3 / field asing) → 400 SCHEMA_INVALID; dokumen dan node hilang → 404; svg node non-vektor → 500 EXPORT_FAILED', async () => {

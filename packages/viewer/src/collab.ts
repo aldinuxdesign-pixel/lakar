@@ -1,7 +1,7 @@
 // Logika murni presence ala Figma di room `@lakar/sync`: sanitasi payload presence peer (datang dari jaringan,
 // tidak dipercaya), kamera untuk mengikuti viewport peer (Follow), deteksi peer yang sedang Spotlight, dan
 // pemfilteran kursor/seleksi peer ke halaman yang sedang dilihat, serta lock node milik peer (sync server).
-import type { DocOp } from '@lakar/schema';
+import { sanitizeDisplayText, type DocOp } from '@lakar/schema';
 
 /** Kotak di koordinat dokumen (x, y kiri-atas). */
 export type ViewRect = { x: number; y: number; w: number; h: number };
@@ -45,8 +45,8 @@ export function parsePresence(raw: unknown): PeerPresence {
   const v = raw.view;
   if (isObj(v) && finite(v.x) && finite(v.y) && finite(v.w) && finite(v.h) && v.w > 0 && v.h > 0) out.view = { x: v.x, y: v.y, w: v.w, h: v.h };
   if (typeof raw.chat === 'string') {
-    const t = raw.chat.slice(0, CHAT_MAX);
-    if (t.trim()) out.chat = t;
+    const t = sanitizeDisplayText(raw.chat, CHAT_MAX);
+    if (t) out.chat = t;
   }
   if (raw.spotlight === true) out.spotlight = true;
   return out;
@@ -101,11 +101,17 @@ export function lockOwners(peers: readonly (LockOwner & { locks?: readonly strin
  */
 export function opTargets(ops: readonly DocOp[]): string[] {
   const out = new Set<string>();
+  const addAddress = (id: string) => {
+    if (id.startsWith('@')) return;
+    out.add(id);
+    const head = id.split('/')[0]!;
+    if (head !== id) out.add(head);
+  };
   for (const op of ops) {
-    if (!('id' in op) || typeof op.id !== 'string' || op.id.startsWith('@')) continue;
-    out.add(op.id);
-    const head = op.id.split('/')[0]!;
-    if (head !== op.id) out.add(head);
+    if ('id' in op && typeof op.id === 'string') addAddress(op.id);
+    // add/insert/move menulis KE parentId; composite slot `<instance>/<slot>` ikut menandai instance terluarnya.
+    // parentId null = halaman (bukan node yang bisa di-lock); alamat `@ref` node baru belum bisa dimiliki peer.
+    if ((op.op === 'add' || op.op === 'insert' || op.op === 'move') && typeof op.parentId === 'string') addAddress(op.parentId);
   }
   return [...out];
 }
