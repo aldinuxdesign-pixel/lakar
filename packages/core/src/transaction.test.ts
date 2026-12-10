@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { CONSTRAINTS_HINT, LakarError, RUNS_HINT, XY_HINT, type LakarDocument } from '@lakar/schema';
-import { beginTransaction, createDocument, parseDocument, transact, type Transaction } from './index.js';
+import { applyOps, beginTransaction, createDocument, parseDocument, transact, type Transaction } from './index.js';
 
 const fixedNow = () => new Date('2026-11-17T00:00:00.000Z');
 /** Sumber acak deterministik (LCG) supaya dua transaksi menghasilkan ID yang sama. */
@@ -375,7 +375,6 @@ describe('move', () => {
     ['ke keturunan sendiri', (f: ReturnType<typeof fixture>) => [f.home, f.isi]],
     ['ke daun', (f: ReturnType<typeof fixture>) => [f.garis, f.judul]],
     ['board ke frame', (f: ReturnType<typeof fixture>) => [f.kedua, f.isi]],
-    ['anak ke halaman', (f: ReturnType<typeof fixture>) => [f.judul, null]],
     ['index pecahan', (f: ReturnType<typeof fixture>) => [f.judul, f.home, 0.5]],
     ['index negatif', (f: ReturnType<typeof fixture>) => [f.judul, f.home, -1]],
     ['index > len', (f: ReturnType<typeof fixture>) => [f.judul, f.home, 3]],
@@ -881,5 +880,60 @@ describe('renameToken', () => {
     const r = tx.commit('flat');
     expect(r.doc.tokens!['radius.md']).toEqual({ type: 'radius', value: 8 });
     expect(find(r.doc, f.garis)!.radius).toEqual({ $token: 'radius.md' });
+  });
+});
+
+describe('node bebas di halaman (v20, paritas Figma: shape di luar board)', () => {
+  const rect = { type: 'rect', name: 'Kotak', width: 80, height: 40 } as const;
+
+  it('add(null | pageId, shape) dengan x/y → node bebas absolute di halaman; tanpa position diisi otomatis', () => {
+    const f = fixture();
+    const tx = beginTransaction(f.doc, { sessionId: 's' });
+    const a = tx.add(null, { ...rect, x: 900, y: -40 });
+    const pageId = f.doc.pages[0]!.id;
+    const b = tx.add(pageId, { ...rect, name: 'B', position: 'absolute', x: 10, y: 10 });
+    const doc = tx.commit('x').doc;
+    const roots = doc.pages[0]!.children.map((c) => c.id);
+    expect(roots).toEqual([f.home, f.kedua, a, b]);
+    expect(find(doc, a)).toMatchObject({ type: 'rect', position: 'absolute', x: 900, y: -40 });
+  });
+
+  it('tanpa x/y, ukuran fill, atau constraints → SCHEMA_INVALID, tidak berubah', () => {
+    const f = fixture();
+    expectAtomic(f.doc, () => {}, (tx) => tx.add(null, rect), 'SCHEMA_INVALID');
+    expectAtomic(f.doc, () => {}, (tx) => tx.add(null, { ...rect, x: 0, y: 0, width: 'fill' }), 'SCHEMA_INVALID');
+    expect(caught(() => beginTransaction(f.doc, { sessionId: 's' }).add(null, rect)).message).toMatch(/node bebas/);
+  });
+
+  it('move anak board ke halaman + update x/y halaman = satu commit; invers mengembalikan ke board', async () => {
+    const f = fixture();
+    const tx = beginTransaction(f.doc, { sessionId: 's' });
+    tx.move(f.judul, null);
+    tx.update(f.judul, { position: 'absolute', x: 1200, y: 30 });
+    const r = tx.commit('x');
+    expect(r.doc.pages[0]!.children.at(-1)).toMatchObject({ id: f.judul, position: 'absolute', x: 1200, y: 30 });
+    const undone = (await transact(r.doc, { sessionId: 's', description: 'undo' }, (tx) => applyOps(tx, r.inverse))).doc;
+    expect(childIds(undone, f.isi)).toEqual([f.judul, f.garis]);
+    expect(find(undone, f.judul)!.position).toBeUndefined();
+  });
+
+  it('move ke halaman tanpa update posisi → commit SCHEMA_INVALID (anak flow tanpa x/y)', () => {
+    const f = fixture();
+    const tx = beginTransaction(f.doc, { sessionId: 's' });
+    tx.move(f.judul, null);
+    expect(code(() => tx.commit('x'))).toBe('SCHEMA_INVALID');
+  });
+
+  it('node bebas masuk ke board: move(id, boardId) + update x/y relatif board', () => {
+    const f = fixture();
+    const t0 = beginTransaction(f.doc, { sessionId: 's' });
+    const a = t0.add(null, { ...rect, x: 600, y: 600 });
+    const doc = t0.commit('x').doc;
+    const tx = beginTransaction(doc, { sessionId: 's' });
+    tx.move(a, f.kedua);
+    tx.update(a, { x: 20, y: 30 });
+    const out = tx.commit('x').doc;
+    expect(childIds(out, f.kedua)).toEqual([a]);
+    expect(out.pages[0]!.children.map((c) => c.id)).toEqual([f.home, f.kedua]);
   });
 });

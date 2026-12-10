@@ -43,6 +43,8 @@ import {
   type HistoryEntry,
   type InstanceNode,
   type LakarDocument as Doc,
+  type PageChild,
+  pageRootIssues,
   type ResetOverrideScope,
   type TokenDef as TokenDefT,
 } from '@lakar/schema';
@@ -76,6 +78,7 @@ export type OpKind =
   | 'insertPage'
   | 'removePage'
   | 'renamePage'
+  | 'setPageBackground'
   | 'movePage';
 
 /**
@@ -158,6 +161,8 @@ export interface Transaction {
   removePage(id: string): void;
   /** Ganti nama halaman `id`; nama harus string tidak kosong. Inversnya renamePage ke nama lama. */
   renamePage(id: unknown, name: unknown): void;
+  /** Warna latar kanvas halaman `id` (hex; `null` menghapus). Inversnya setPageBackground ke nilai lama. */
+  setPageBackground(id: unknown, background: unknown): void;
   /** Pindahkan halaman `id` ke posisi `index` (0..jumlah-1); halaman lain bergeser. Inversnya movePage ke indeks lama. */
   movePage(id: unknown, index: unknown): void;
   /**
@@ -346,6 +351,29 @@ function implicitAbsolute(parent: AnyNode | null | undefined, raw: unknown): unk
   if (!isPlainObject(raw) || Object.hasOwn(raw, 'position') || raw.type === 'board') return raw;
   const has = (v: unknown) => v !== undefined && v !== null;
   return has(raw.x) || has(raw.y) ? { ...raw, position: 'absolute' } : raw;
+}
+
+/**
+ * Node bebas (v20, anak non-board halaman) selalu absolut: input polos tanpa kunci `position` mendapat
+ * `position:'absolute'` eksplisit, seperti anak frame `layout:'none'`. x/y tetap wajib (aturan `pageRootIssues`).
+ */
+function implicitPageAbsolute(raw: unknown): unknown {
+  if (!isPlainObject(raw) || Object.hasOwn(raw, 'position') || raw.type === 'board') return raw;
+  return { ...raw, position: 'absolute' };
+}
+
+/** Aturan node bebas (v20) segera saat op, supaya error menunjuk op itu (bukan validasi akhir dokumen). */
+function assertPageRoot(opName: string, node: Record<string, unknown>): void {
+  const issues = pageRootIssues(node);
+  if (!issues.length) return;
+  throw new LakarError('SCHEMA_INVALID', `${opName}: ${issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ')}`, {
+    hint: 'node bebas di halaman: {type, position:"absolute", x, y, ...} dengan x/y koordinat halaman; atau tambahkan ke board: add(boardId, {...})',
+  });
+}
+
+/** Alamat asal untuk invers `move`: node bebas (v20) kembali ke halamannya lewat ID halaman, sisanya `parentAddress`. */
+function rootAddress(loc: Location): string | null {
+  return !loc.slot && !loc.parent && loc.node.type !== 'board' ? loc.page.id : parentAddress(loc);
 }
 
 /** Bangun node tersimpan dari input tervalidasi; anak hanya untuk kontainer. */
@@ -719,23 +747,15 @@ export function beginTransaction(doc: Doc, opts: TransactionOptions): Transactio
           return id;
         }
         const pid = parentId === null ? null : requireId('add', 'parentId', parentId);
-        // Parent dicari tanpa throw dulu (normalisasi x/y); urutan error lama tetap (skema → parent).
-        const input = parseInput('add', implicitAbsolute(pid === null ? null : locate(w, pid)?.node, raw));
-        let target: Container | null = null;
         // ID halaman (viewer: board baru di halaman aktif); halaman bukan node, jadi dicari terpisah.
         const page = pid === null ? w.pages[0]! : w.pages.find((p) => p.id === pid);
-        if (page && pid !== null) {
-          if (input.type !== 'board') {
-            throw new LakarError('SCHEMA_INVALID', `add(pageId, …) hanya untuk board, bukan ${input.type}`, {
-              hint: 'anak halaman hanya board; tambahkan node anak ke dalam board: add(boardId, {...})',
-            });
-          }
-        } else if (pid === null) {
-          if (input.type !== 'board') {
-            throw new LakarError('SCHEMA_INVALID', `add(null, …) hanya untuk board, bukan ${input.type}`, {
-              hint: 'anak halaman hanya board; tambahkan node anak (frame, text, rect, ellipse, path, icon) ke dalam board: add(boardId, {...})',
-            });
-          }
+        const toPage = pid === null || page !== undefined;
+        // Parent dicari tanpa throw dulu (normalisasi x/y); urutan error lama tetap (skema → parent).
+        const input = parseInput('add', toPage ? implicitPageAbsolute(raw) : implicitAbsolute(locate(w, pid!)?.node, raw));
+        let target: Container | null = null;
+        if (toPage) {
+          // Node non-board langsung di halaman = node bebas (v20, paritas Figma): koordinat halaman.
+          if (input.type !== 'board') assertPageRoot(pid === null ? 'add(null, …)' : 'add(pageId, …)', input as Record<string, unknown>);
         } else {
           const parent = mustLocate(w, 'add', pid, 'parent');
           if (input.type === 'board') {
@@ -751,7 +771,7 @@ export function beginTransaction(doc: Doc, opts: TransactionOptions): Transactio
         }
         const id = ids.next();
         const node = buildNode(input, id, undefined);
-        if (target === null) page!.children.push(node as BoardNode);
+        if (target === null) page!.children.push(node as PageChild);
         else target.children.push(node as ChildNode);
         createdIds.push(id);
         undo({ op: 'remove', id });
@@ -852,11 +872,15 @@ export function beginTransaction(doc: Doc, opts: TransactionOptions): Transactio
             hint: 'ID dan posisi dipertahankan otomatis; anak dipertahankan bila tipe baru frame/board',
           });
         }
-        const input = parseInput('replace', implicitAbsolute(loc.parent, raw));
+        // Node bebas (v20): pengganti tetap absolute di halaman; x/y lama dipakai bila pengganti tidak membawanya.
+        const freeRoot = !loc.parent && !loc.slot && loc.node.type !== 'board';
+        const carried = freeRoot && isPlainObject(raw) && raw.type !== 'board' ? { x: (loc.node as { x?: unknown }).x, y: (loc.node as { y?: unknown }).y, ...implicitPageAbsolute(raw) as Record<string, unknown> } : raw;
+        const input = parseInput('replace', freeRoot ? carried : implicitAbsolute(loc.parent, raw));
+        if (freeRoot && input.type !== 'board') assertPageRoot('replace', input as Record<string, unknown>);
         const old = loc.node;
         if (old.type === 'board' && input.type !== 'board') {
           throw new LakarError('SCHEMA_INVALID', `replace: board ${old.id} hanya bisa diganti dengan board, bukan ${input.type}`, {
-            hint: 'anak halaman hanya board; untuk mengubah properti board pakai update atau replace dengan {type:"board",...}',
+            hint: 'board hanya bisa diganti board; untuk mengubah properti board pakai update atau replace dengan {type:"board",...}',
           });
         }
         if (old.type !== 'board' && input.type === 'board') {
@@ -895,14 +919,12 @@ export function beginTransaction(doc: Doc, opts: TransactionOptions): Transactio
         const node = loc.node;
         let dest: AnyNode[];
         let slot: ReturnType<typeof slotTarget> | undefined;
-        if (parentId === null) {
-          if (node.type !== 'board') {
-            throw new LakarError('SCHEMA_INVALID', `move(id, null): hanya board yang bisa menjadi anak halaman, bukan ${node.type}`, {
-              hint: 'pindahkan node anak ke board atau frame: move(id, boardId|frameId, index?)',
-            });
-          }
-          dest = loc.page.children;
-        } else if (isComposite(parentId)) {
+        const toPage = parentId === null ? loc.page : node.type !== 'board' && !isComposite(parentId) ? w.pages.find((p) => p.id === parentId) : undefined;
+        if (toPage) {
+          // Board: urutan di halamannya. Node lain → node bebas (v20) di halaman itu (null = halaman node sekarang);
+          // pemanggil mengirim update position/x/y koordinat halaman di transaksi yang sama.
+          dest = toPage.children;
+        } else if (isComposite(parentId!)) {
           // Ke slot instance (AD-12); daftar slot baru dibuat hanya bila op lolos validasi.
           slot = slotTarget(w, 'move', parentId);
           if (node.type === 'board') throw new LakarError('SCHEMA_INVALID', 'move: board hanya boleh menjadi anak halaman', { hint: 'untuk mengubah urutan board pakai move(boardId, null, index)' });
@@ -949,7 +971,7 @@ export function beginTransaction(doc: Doc, opts: TransactionOptions): Transactio
         if (orphanBack) {
           undo({ op: 'remove', id: node.id });
           undo(orphanBack);
-        } else undo({ op: 'move', id: node.id, parentId: parentAddress(loc), index: loc.index });
+        } else undo({ op: 'move', id: node.id, parentId: rootAddress(loc), index: loc.index });
       });
     },
 
@@ -1023,13 +1045,10 @@ export function beginTransaction(doc: Doc, opts: TransactionOptions): Transactio
           dest = slot.instance.slots?.[slot.name] ?? [];
           node = parsed.data;
         } else if (page) {
-          if (raw.type !== 'board') {
-            throw new LakarError('SCHEMA_INVALID', `insert(pageId, …) hanya untuk board, bukan ${JSON.stringify(raw.type) ?? 'undefined'}`, {
-              hint: 'anak halaman hanya board; sisipkan node anak ke board atau frame',
-            });
-          }
-          const parsed = BoardNode.safeParse(raw);
+          // Board, atau node bebas (v20) yang wajib absolute berkoordinat halaman.
+          const parsed = raw.type === 'board' ? BoardNode.safeParse(raw) : ChildNode.safeParse(raw);
           if (!parsed.success) throw zodToLakarError(parsed.error, 'insert');
+          if (raw.type !== 'board') assertPageRoot('insert(pageId, …)', parsed.data as Record<string, unknown>);
           dest = page.children;
           node = parsed.data;
         } else {
@@ -1225,7 +1244,7 @@ export function beginTransaction(doc: Doc, opts: TransactionOptions): Transactio
           }
           seen.add(f.id);
         }
-        const boards = new Set(w.pages.flatMap((p) => p.children.map((b) => b.id)));
+        const boards = new Set(w.pages.flatMap((p) => p.children.filter((b) => b.type === 'board').map((b) => b.id)));
         const dangling = flows.find((f) => !boards.has(f.startBoardId));
         if (dangling) {
           throw new LakarError('SCHEMA_INVALID', `setFlows: startBoardId ${dangling.startBoardId} pada flow ${dangling.id} bukan board dokumen`, {
@@ -1477,6 +1496,24 @@ export function beginTransaction(doc: Doc, opts: TransactionOptions): Transactio
         }
         // Invers menyimpan isi halaman + posisi (undo memulihkan utuh di tempat yang sama).
         undo({ op: 'insertPage', page: host.structuredClone(page), index: i });
+      });
+    },
+
+    setPageBackground(id, background) {
+      op('setPageBackground', (w, undo) => {
+        const pid = requireId('setPageBackground', 'id', id);
+        if (background !== null && (typeof background !== 'string' || !/^#[0-9A-Fa-f]{6}(?:[0-9A-Fa-f]{2})?$/.test(background))) {
+          throw new LakarError('SCHEMA_INVALID', `setPageBackground: background harus hex #RRGGBB/#RRGGBBAA atau null, bukan ${JSON.stringify(background) ?? 'undefined'}`, {
+            hint: 'setPageBackground menerima {id, background}; null mengembalikan latar bawaan',
+          });
+        }
+        const i = w.pages.findIndex((p) => p.id === pid);
+        if (i < 0) throw new LakarError('SCHEMA_INVALID', `setPageBackground: halaman ${pid} tidak ada`, { hint: 'pakai id halaman dari list_pages' });
+        const prev = (w.pages[i] as { background?: string }).background ?? null;
+        if (prev === background) return;
+        undo({ op: 'setPageBackground', id: pid, background: prev });
+        const { background: _old, ...rest } = w.pages[i] as typeof w.pages[number] & { background?: string };
+        w.pages[i] = (background === null ? rest : { ...rest, background }) as typeof w.pages[number];
       });
     },
 

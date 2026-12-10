@@ -50,6 +50,8 @@ export type MigrationRegistry = Readonly<Record<number, Migration>>;
  *   dokumen v17 valid apa adanya, jadi langkahnya identitas yang menaikkan versi.
  * - 18 → 19 (spec-breakpoints): v19 hanya menambah `breakpoint` opsional pada board; dokumen v18 valid apa
  *   adanya, jadi langkahnya identitas yang menaikkan versi.
+ * - 19 → 20 (spec-free-canvas-nodes): v20 hanya mengizinkan node bebas (non-board) di halaman; dokumen v19 hanya
+ *   berisi board di halaman dan tetap valid, jadi langkahnya identitas yang menaikkan versi.
  */
 export const MIGRATIONS: MigrationRegistry = Object.freeze({
   1: (d: RawDocument): RawDocument => ({ ...d, schemaVersion: 2 }),
@@ -83,6 +85,8 @@ export const MIGRATIONS: MigrationRegistry = Object.freeze({
   17: (d: RawDocument): RawDocument => ({ ...d, schemaVersion: 18 }),
   // 18 → 19 (spec-breakpoints): v19 hanya menambah metadata breakpoint opsional; dokumen v18 valid apa adanya.
   18: (d: RawDocument): RawDocument => ({ ...d, schemaVersion: 19 }),
+  // 19 → 20 (spec-free-canvas-nodes): node bebas di halaman opsional; dokumen v19 valid apa adanya.
+  19: (d: RawDocument): RawDocument => ({ ...d, schemaVersion: 20 }),
 });
 
 export type MigrateOptions = { migrations?: MigrationRegistry; target?: number };

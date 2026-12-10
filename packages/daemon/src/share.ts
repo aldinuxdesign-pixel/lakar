@@ -13,6 +13,7 @@ import type { ActivityBus } from './events.js';
 import { cloudAuth, cloudBase, type SessionStore } from './session.js';
 import type { DocStore } from './store.js';
 import { peekDocument } from './viewer.js';
+import { boardLike } from './free-nodes.js';
 
 const ShareBody = z
   .object({ permissions: z.object({ comment: z.boolean(), download: z.boolean() }).strict().optional() })
@@ -77,13 +78,14 @@ async function renderSnapshot({ docs, store, render, icons }: ShareRoutesOptions
   const boards = doc.pages.flatMap((p) => p.children);
   if (!boards.length) throw notFound(`dokumen ${slug} belum punya board`, 'buat board dulu lewat execute');
   const rendered: Snapshot['boards'] = [];
+  // Node bebas (v20) ikut di-snapshot seperti board (gambar di posisi halamannya).
   for (const board of boards) {
     // AD-9: ikon tak dikenal katalog → ICON_UNKNOWN + saran sebelum render (sama dengan /export).
-    for (const ref of iconRefs(board)) icons.canonical(ref.lib, ref.icon);
+    for (const ref of iconRefs(boardLike(board))) icons.canonical(ref.lib, ref.icon);
     const png = await render.screenshot(doc, board.id);
     // Ukuran dari PNG (skala 1 = px CSS) supaya board `height:'hug'` membawa tinggi terukurnya.
     const { width, height } = readPngSize(png);
-    rendered.push({ id: board.id, name: board.name, x: board.x, y: board.y, w: width, h: height, pngB64: Buffer.from(png).toString('base64') });
+    rendered.push({ id: board.id, name: board.name, x: board.x ?? 0, y: board.y ?? 0, w: width, h: height, pngB64: Buffer.from(png).toString('base64') });
   }
   return { stored, boards: rendered };
 }

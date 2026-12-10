@@ -11,9 +11,10 @@ import {
   isEmojiGrapheme,
   leadingIconGlyph,
   touchedBoards,
+  touchedRoots,
 } from './index.js';
 import type { BoardMeasure, NodeBounds, TextMeasure } from '@lakar/ports';
-import type { ResolvedDocument } from '@lakar/schema';
+import type { ResolvedBoardNode, ResolvedDocument } from '@lakar/schema';
 
 // ---- Pembangun dokumen + BoardMeasure sintetis (bounds ditulis eksplisit).
 type R = [number, number, number, number];
@@ -185,7 +186,7 @@ describe('glyphScan → allowGlyphs', () => {
         text('©️', [0, 0, 1, 1]),
       ]),
     ]);
-    const { findings, allowGlyphs } = glyphScan(doc.pages[0]!.children.find((b) => b.id === boards[0])!);
+    const { findings, allowGlyphs } = glyphScan(doc.pages[0]!.children.find((b) => b.id === boards[0])! as ResolvedBoardNode);
     expect(rules(findings)).toEqual(['LC-01a', 'LC-01b', 'LC-01b']);
     // → juga muncul di "Lihat →" (bukan temuan) → tidak di-allow, tetap FONT_MISSING saat ukur.
     expect(allowGlyphs).toEqual([0x2190, 0x25b6, 0x1f3fd, 0x1f44b]);
@@ -194,7 +195,7 @@ describe('glyphScan → allowGlyphs', () => {
   it('glyph temuan yang juga dipakai di luar temuan pada board yang sama tidak di-allow', () => {
     const scan = (...contents: string[]) => {
       const { doc, boards } = docOf([clean(contents.map((c) => text(c, [0, 0, 1, 1])))]);
-      return glyphScan(doc.pages[0]!.children.find((b) => b.id === boards[0])!);
+      return glyphScan(doc.pages[0]!.children.find((b) => b.id === boards[0])! as ResolvedBoardNode);
     };
     // ❤️ (emoji) + "Suka ❤" (tanpa VS16, bukan temuan): U+2764 harus tetap FONT_MISSING.
     const heart = scan('❤️ Favorit', 'Suka ❤');
@@ -954,7 +955,7 @@ describe('touchedBoards / changedNodeIds', () => {
     add.pages[0]!.children.push({ ...structuredClone(a.pages[0]!.children[0]!), id: 'Bbbbbbb3', x: 1000 });
     expect(touchedBoards(a, add)).toEqual(['Bbbbbbb3']);
     const upd = structuredClone(a);
-    (upd.pages[0]!.children[1]!.children[0] as { content: string }).content = 'B2';
+    ((upd.pages[0]!.children[1] as ResolvedBoardNode).children[0] as { content: string }).content = 'B2';
     expect(touchedBoards(a, upd)).toEqual(['Bbbbbbb2']);
     expect(changedNodeIds(a, upd, ['Bbbbbbb2'])).toEqual(['Tttttt02']);
     const mv = structuredClone(a);
@@ -966,16 +967,33 @@ describe('touchedBoards / changedNodeIds', () => {
   it('nilai token ter-resolve berubah di 2 board → keduanya tersentuh', () => {
     const a = two();
     const b = structuredClone(a);
-    (b.pages[0]!.children[0]!.children[0] as { color?: string }).color = '#111111';
-    (b.pages[0]!.children[1]!.children[0] as { color?: string }).color = '#111111';
+    ((b.pages[0]!.children[0] as ResolvedBoardNode).children[0] as { color?: string }).color = '#111111';
+    ((b.pages[0]!.children[1] as ResolvedBoardNode).children[0] as { color?: string }).color = '#111111';
     expect(touchedBoards(a, b)).toEqual(['Bbbbbbb1', 'Bbbbbbb2']);
   });
 
   it('reorder anak → indeks berubah tercatat', () => {
     const a = two();
     const b = structuredClone(a);
-    b.pages[0]!.children[1]!.children.reverse();
+    (b.pages[0]!.children[1] as ResolvedBoardNode).children.reverse();
     expect(changedNodeIds(a, b, ['Bbbbbbb2'])).toEqual(['Rrrrrr02', 'Tttttt02']);
+  });
+
+  it('node bebas v20 tercatat touchedRoots, tetapi touchedBoards tetap khusus board', () => {
+    const a = two();
+    const b = structuredClone(a);
+    b.pages[0]!.children.push({ type: 'rect', id: 'Ffffff01', name: 'Free', position: 'absolute', x: 900, y: 20, width: 10, height: 10 } as never);
+    expect(touchedBoards(a, b)).toEqual([]);
+    expect(touchedRoots(a, b)).toEqual(['Ffffff01']);
+    const c = structuredClone(b);
+    c.pages[0]!.children.at(-1)!.x = 920;
+    expect(touchedRoots(b, c)).toEqual(['Ffffff01']);
+    expect(touchedRoots(b, structuredClone(b))).toEqual([]);
+    const framed = structuredClone(b);
+    framed.pages[0]!.children.push({ type: 'frame', id: 'Ffffff02', name: 'Free frame', position: 'absolute', x: 900, y: 80, layout: 'column', children: [{ type: 'text', id: 'Tfffff02', name: 'T', content: 'A', size: 12 }] } as never);
+    const edited = structuredClone(framed);
+    (((edited.pages[0]!.children.at(-1) as { children?: { content?: string }[] }).children ?? [])[0] ?? {}).content = 'B';
+    expect(changedNodeIds(framed, edited, ['Ffffff02'])).toEqual(['Tfffff02']);
   });
 });
 

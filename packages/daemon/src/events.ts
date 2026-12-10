@@ -198,7 +198,15 @@ export type OpenTabEvent = { seq: number; type: 'openTab'; openTab: DocOpenReque
  * Daftar peer room `slug` atau status koneksinya berubah (spec-collab-cloud story 5). `peers` = daftar
  * penuh terkini termasuk klien kita sendiri; `connected` false = WS room putus (peer tetap, tandai redup).
  */
-export type RoomPeer = { peerId: string; name: string; kind: 'human' | 'agent'; access: 'edit' | 'view'; presence?: unknown };
+export type RoomPeer = {
+  peerId: string;
+  name: string;
+  kind: 'human' | 'agent';
+  access: 'edit' | 'view';
+  presence?: unknown;
+  /** Node yang sedang di-lock peer ini (lock advisory sync server, TTL pendek selama peer mengedit). */
+  locks?: string[];
+};
 /** `self` = peerId koneksi kita saat ini (baru tiap welcome/reconnect) — viewer memakainya untuk menandai chip sendiri. */
 export type RoomPeers = { slug: string; connected: boolean; peers: RoomPeer[]; self?: string };
 export type PeersEvent = { seq: number; type: 'peers'; peers: RoomPeers };

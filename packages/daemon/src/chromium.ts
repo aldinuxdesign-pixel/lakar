@@ -7,8 +7,10 @@ import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { BoardMeasure, IconCatalogPort, MeasureOptions, RenderPort, RenderStatus, ScreenshotOptions, VideoOptions, VideoResult } from '@lakar/ports';
-import { CHROMIUM_ARGS, NODE_ATTR, boardViewport, fontRequests, iconRefs, type FontFaceSource, type RenderResult } from '@lakar/render';
-import { ANIMATION_PRESETS, LakarError, errorMessage, findBoard, type IconGlyph, type ResolvedDocument } from '@lakar/schema';
+import { CHROMIUM_ARGS, FREE_ROOT_VIEWPORT_WIDTH, NODE_ATTR, boardViewport, fontRequests, iconRefs, type FontFaceSource, type RenderResult } from '@lakar/render';
+import { ANIMATION_PRESETS, LakarError, errorMessage, findBoard, findRoot, type IconGlyph, type ResolvedDocument } from '@lakar/schema';
+import { boardLike } from './free-nodes.js';
+
 import { notFound } from './errors.js';
 import { readPngSize } from './png.js';
 import { videoBitrate, videoLeaseTimeoutMs, videoSettings } from './video.js';
@@ -223,11 +225,14 @@ export class ChromiumRenderer implements RenderPort<ResolvedDocument> {
    * ICON_UNKNOWN; halaman tetap dipakai); kegagalan Playwright dilempar mentah → pool membuang halaman itu.
    */
   async #renderOnPage(page: Page, doc: ResolvedDocument, boardId: string, allowGlyphs: readonly number[], motion: Record<string, unknown> = {}): Promise<BoardMeasure> {
-    const board = findBoard(doc, boardId);
+    // Board, atau node bebas (v20) lewat pembungkus semu (font/ikon); viewport node bebas: lebarnya bila angka, selain itu lebar lapang.
+    const root = findRoot(doc, boardId)?.root;
+    const board = root ? boardLike(root) : undefined;
     const fonts: FontFaceSource[] = board ? this.#opts.fonts.resolveFaces(fontRequests(board)) : [];
     const icons: IconGlyph[] = board ? iconRefs(board).flatMap((r) => this.#opts.icons.glyph(r.lib, r.icon) ?? []) : [];
+    const freeWidth = root && root.type !== 'board' ? Math.max(FREE_ROOT_VIEWPORT_WIDTH, typeof (root as { width?: unknown }).width === 'number' ? ((root as { width: number }).width) : 0) : 0;
     // Viewport = ukuran board SEBELUM mount (stabilitas layout dan golden).
-    if (board) await page.setViewportSize(boardViewport(board));
+    if (board) await page.setViewportSize(boardViewport(root?.type === 'board' ? board : { width: freeWidth, height: 'hug' }));
     // Fungsi ini berjalan di halaman Chromium (lihat RENDER_PAGE_HTML), bukan di Node.
     const result: RenderResult = await page.evaluate(
       ({ doc, boardId, fonts, icons, allowGlyphs, motion }) =>
@@ -254,7 +259,9 @@ export class ChromiumRenderer implements RenderPort<ResolvedDocument> {
       });
     }
     // Board `height:'hug'`: viewport disamakan dengan tinggi terukur (screenshot board utuh, tanpa potongan viewport).
-    if (board && board.height === 'hug') await page.setViewportSize(boardViewport({ width: board.width, height: result.measure.height }));
+    if (root?.type === 'board' && board && board.height === 'hug') await page.setViewportSize(boardViewport({ width: board.width, height: result.measure.height }));
+    // Node bebas: viewport mengikuti ukuran terukurnya (lebar minimum tetap lapang supaya tidak ada pembungkusan ulang).
+    else if (root && root.type !== 'board') await page.setViewportSize(boardViewport({ width: Math.max(freeWidth, result.measure.width), height: result.measure.height }));
     return result.measure;
   }
 

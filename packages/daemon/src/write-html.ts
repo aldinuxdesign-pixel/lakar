@@ -2,7 +2,7 @@
 // Parser murni tanpa Chromium sehingga route yang sama juga dapat dipakai transport file (`lakar --file`).
 // Tidak ada route viewer-UI terpisah di v1; pintu agen adalah MCP. HTML/CSS mentah tidak pernah disimpan.
 import type { FastifyInstance } from 'fastify';
-import { touchedBoards } from '@lakar/check';
+import { touchedRoots } from '@lakar/check';
 import { applyOps, transact, type DocumentLocks } from '@lakar/core';
 import { LakarError, OPS_MAX, SESSION_HEADER, resolveDocument, type CreatedEntry, type DocOp, type LakarDocument } from '@lakar/schema';
 import { z } from 'zod';
@@ -160,7 +160,7 @@ async function commitWriteHtml(opts: WriteHtmlRoutesOptions, slug: string, body:
     const prepared = prepareWriteHtml(current, body, fonts, actor.session ? current.pages[activePageIndex(actor.session, current)]!.id : undefined);
     await writeAssets(opts.dataDir, prepared.imported.assets);
     const r = await room.client.commitOps(prepared.ops, description);
-    const boards = touchedBoards(resolveDocument(current), resolveDocument(r.doc));
+    const boards = touchedRoots(resolveDocument(current), resolveDocument(r.doc));
     return { doc: r.doc, created: r.created, refs: r.refs, boards, prepared };
   }
   return opts.docLocks.run(slug, async () => {
@@ -171,7 +171,7 @@ async function commitWriteHtml(opts: WriteHtmlRoutesOptions, slug: string, body:
     await writeAssets(opts.dataDir, prepared.imported.assets);
     const committed = await transact(current, { sessionId: actor.sessionId, description }, (tx) => applyOps(tx, prepared.ops));
     const entry = committed.entry!;
-    const boards = touchedBoards(resolveDocument(current), resolveDocument(committed.doc));
+    const boards = touchedRoots(resolveDocument(current), resolveDocument(committed.doc));
     await opts.store.commit(slug, committed.doc, { ...entry, ...authorOf(actor) });
     opts.docs.set(slug, committed.doc);
     if (actor.session) opts.agentSteps?.onAgentWrite(actor.session, committed.doc.id, current.rev, committed.doc.rev, committed.inverse, description);
@@ -198,7 +198,7 @@ export function registerWriteHtmlRoutes(app: FastifyInstance, opts: WriteHtmlRou
         ...parts,
         boards: r.boards,
         report: r.prepared.imported.report satisfies WriteReport,
-        target: { slug, name: slug, boardIds: r.doc.pages.flatMap((p) => p.children.map((b) => b.id)) },
+        target: { slug, name: slug, boardIds: r.doc.pages.flatMap((p) => p.children.filter((b) => b.type === 'board').map((b) => b.id)) },
       },
     });
   });

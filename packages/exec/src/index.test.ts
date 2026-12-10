@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { beginTransaction, createDocument } from '@lakar/core';
 import type { CssVariablesParseOptions, CssVariablesPort, DtcgParseOptions, DtcgPort, IconCatalogPort, PhotoInfo, PhotoLibraryPort } from '@lakar/ports';
-import { LakarDocument, LakarError, resolveTokens, type LakarDocument as Doc } from '@lakar/schema';
+import { LakarDocument, LakarError, resolveTokens, type BoardNode, type LakarDocument as Doc } from '@lakar/schema';
 import { API, API_GLOBALS, MAX_OPS, PACKAGE, photoRefsInCode, runSnippet as runSnippetRaw, type RunOptions, type RunResult } from './index.js';
 
 /** Katalog ikon palsu kecil (struktural); katalog asli dites di @lakar/icons dan daemon. */
@@ -140,7 +140,7 @@ describe('@lakar/exec', () => {
     expect(r).toEqual({ ok: true, value: 8, logs: [], keep: {} });
     const c = tx.commit('tracer');
     expect(c.created.map((x) => x.name)).toEqual(['Tracer', 'Judul']);
-    expect(c.doc.pages[0]!.children[0]!.children[0]).toMatchObject({ type: 'text', content: 'Halo dari Lakar' });
+    expect((c.doc.pages[0]!.children[0] as BoardNode).children[0]).toMatchObject({ type: 'text', content: 'Halo dari Lakar' });
   });
 
   it('op lengkap dalam satu snippet: opsSummary dan created benar', async () => {
@@ -462,7 +462,7 @@ describe('@lakar/exec', () => {
 
     it('added + changed memuat id/path dan {from,to} per properti', async () => {
       const { c } = await commitRun(BASE);
-      const t = c.doc.pages[0]!.children[0]!.children![0]!.id;
+      const t = (c.doc.pages[0]!.children[0] as BoardNode).children![0]!.id;
       const b = c.doc.pages[0]!.children[0]!.id;
       const v = okRun(await runSnippet(`
         add('${b}', {type:'rect', name:'Kartu', width:10, height:10});
@@ -477,8 +477,8 @@ describe('@lakar/exec', () => {
 
     it('removed memuat path lama; properti terhapus → {from} saja', async () => {
       const { c } = await commitRun(`const b = ${BOARD('Home')}; keep.t = add(b, {type:'text', name:'Judul', content:'Halo', size:32, color:'#0000FF'}); keep.r = add(b, {type:'rect', name:'R', width:5, height:5});`);
-      const t = c.doc.pages[0]!.children[0]!.children![0]!.id;
-      const r = c.doc.pages[0]!.children[0]!.children![1]!.id;
+      const t = (c.doc.pages[0]!.children[0] as BoardNode).children![0]!.id;
+      const r = (c.doc.pages[0]!.children[0] as BoardNode).children![1]!.id;
       const v = okRun(await runSnippet(`remove('${r}'); update('${t}', {color:null}); diff()`, txFor(c.doc))).value as any;
       expect(v.summary).toEqual({ added: 0, removed: 1, changed: 1, moved: 0 });
       expect(v.removed[0]).toMatchObject({ id: r, name: 'R', path: 'Home / R' });
@@ -492,9 +492,9 @@ describe('@lakar/exec', () => {
         keep.r2 = add(p, {type:'rect', name:'R2', position:'absolute', x:20, y:0, width:10, height:10});
         keep.f = add(q, {type:'frame', name:'F'});`);
       const p = c.doc.pages[0]!.children[0]!.id;
-      const f = c.doc.pages[0]!.children[1]!.children![0]!.id;
-      const r1 = c.doc.pages[0]!.children[0]!.children![0]!.id;
-      const r2 = c.doc.pages[0]!.children[0]!.children![1]!.id;
+      const f = (c.doc.pages[0]!.children[1] as BoardNode).children![0]!.id;
+      const r1 = (c.doc.pages[0]!.children[0] as BoardNode).children![0]!.id;
+      const r2 = (c.doc.pages[0]!.children[0] as BoardNode).children![1]!.id;
       const v = okRun(await runSnippet(`move('${r1}', '${f}'); move('${r2}', '${p}', 0); diff()`, txFor(c.doc))).value as any;
       expect(v.summary.moved).toBe(2);
       const m1 = v.moved.find((m: any) => m.id === r1);
@@ -704,7 +704,7 @@ describe('@lakar/exec', () => {
     const B = `const b = ${BOARD('Ikon')};`;
     const icons = async (code: string) => {
       const { r, c } = await commitRun(`${B}\n${code}`);
-      const board = c.doc.pages[0]!.children[0]!;
+      const board = c.doc.pages[0]!.children[0]! as BoardNode;
       return { r, c, nodes: board.children as Record<string, unknown>[] };
     };
 
@@ -779,7 +779,7 @@ describe('@lakar/exec', () => {
     it('ref terimpor → info foto; dipakai di fill image', async () => {
       const { r, c } = await commitRun(`const b=${BOARD()}; const p = photo('pexels:2014422'); add(b, {type:'rect', name:'Image / Kamar', width:200, height:120, fills:[{type:'image', assetId:p.assetId, fit:'cover'}]}); p`);
       expect(r.value).toEqual(FAKE_PHOTO);
-      const rect = c.doc.pages[0]!.children[0]!.children[0] as { fills: unknown[] };
+      const rect = (c.doc.pages[0]!.children[0] as BoardNode).children[0] as { fills: unknown[] };
       expect(rect.fills).toEqual([{ type: 'image', assetId: FAKE_PHOTO.assetId, fit: 'cover' }]);
     });
 

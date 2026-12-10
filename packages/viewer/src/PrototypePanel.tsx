@@ -64,7 +64,8 @@ const select = (v: string, opts: readonly { value: string; label: string }[], on
 );
 
 export function PrototypePanel({ slug, doc, selection, editable, onCommit }: { slug: string; doc: LakarDocument; selection: readonly string[]; editable: boolean; onCommit: Commit }) {
-  const boards = useMemo(() => doc.pages.flatMap((p) => p.children as unknown as Raw[]), [doc]);
+  const roots = useMemo(() => doc.pages.flatMap((p) => p.children as unknown as Raw[]), [doc]);
+  const boards = useMemo(() => roots.filter((r) => r.type === 'board'), [roots]);
   const flows = (doc.flows ?? []) as Flow[];
   const selectedId = selection[selection.length - 1];
   // Node terpilih: alamat komposit → node ter-ekspansi (interaksi master + override); id instance → node tersimpan.
@@ -80,8 +81,8 @@ export function PrototypePanel({ slug, doc, selection, editable, onCommit }: { s
       }
       return undefined;
     };
-    return walk(boards);
-  }, [doc, selectedId, boards]);
+    return walk(roots);
+  }, [doc, selectedId, roots]);
   const interactions = selected?.interactions ?? [];
 
   const setFlows = (next: Flow[] | null) => void onCommit([{ op: 'setFlows', flows: next as never }], 'Edit flows');

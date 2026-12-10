@@ -41,14 +41,17 @@ export function attachBreakpointIssues<T extends object>(doc: T, issues: readonl
 
 type Mut = Record<string, unknown> & { id: string; type: string; children?: Mut[] };
 type BoardLike = Pick<BoardNode, 'id' | 'width' | 'breakpoint'>;
-type PagesDoc = { pages: readonly { children: readonly BoardLike[] }[] };
+/** Anak halaman (v20): board, atau node bebas yang dilewati semua fungsi breakpoint. */
+type PagesDoc = { pages: readonly { children: readonly { type: string }[] }[] };
+const boardsOf = (p: { children: readonly { type: string }[] }): BoardLike[] => p.children.filter((c) => c.type === 'board') as unknown as BoardLike[];
 
 /** Semua breakpoint satu base pada halaman yang sama, urut width menurun (wider lebih dulu). */
 export function breakpointChain(doc: PagesDoc, board: BoardLike): BoardLike[] {
   if (!board.breakpoint) return [];
   for (const page of doc.pages) {
-    if (!page.children.some((b) => b.id === board.id)) continue;
-    return page.children
+    const boards = boardsOf(page);
+    if (!boards.some((b) => b.id === board.id)) continue;
+    return boards
       .filter((b) => b.breakpoint?.baseId === board.breakpoint!.baseId && b.width >= board.width)
       .sort((a, b) => b.width - a.width);
   }
@@ -57,7 +60,7 @@ export function breakpointChain(doc: PagesDoc, board: BoardLike): BoardLike[] {
 
 /** Daftar breakpoint board dokumen (opsional dibatasi satu base), urut width menurun per halaman. */
 export function breakpointBoards(doc: PagesDoc, baseId?: string): BoardLike[] {
-  return doc.pages.flatMap((p) => p.children.filter((b) => b.breakpoint && (baseId === undefined || b.breakpoint.baseId === baseId)).sort((a, b) => b.width - a.width));
+  return doc.pages.flatMap((p) => boardsOf(p).filter((b) => b.breakpoint && (baseId === undefined || b.breakpoint.baseId === baseId)).sort((a, b) => b.width - a.width));
 }
 
 /**
@@ -101,10 +104,12 @@ export function expandBreakpoints(doc: ExpandedDocument): ExpandedDocument {
   assertBreakpointStructure(doc);
   const issues: BreakpointIssue[] = [];
   const pages = doc.pages.map((page) => {
-    const bases = new Map(page.children.map((b) => [b.id, b] as const));
+    const boards = page.children.filter((c): c is ExpandedBoardNode => c.type === 'board');
+    const bases = new Map(boards.map((b) => [b.id, b] as const));
     return {
       ...page,
       children: page.children.map((board) => {
+        if (board.type !== 'board') return board;
         const meta = board.breakpoint;
         if (!meta) return board;
         const base = bases.get(meta.baseId)!;
@@ -119,7 +124,7 @@ export function expandBreakpoints(doc: ExpandedDocument): ExpandedDocument {
         children.forEach(index);
 
         // Wide → narrow. Nilai dan sumbernya ditulis ulang oleh breakpoint lebih sempit, persis cascade max-width.
-        const chain = page.children
+        const chain = boards
           .filter((b) => b.breakpoint?.baseId === meta.baseId && b.width >= board.width)
           .sort((a, b) => b.width - a.width);
         const flat = new Map<string, { value: unknown; source: string }>();

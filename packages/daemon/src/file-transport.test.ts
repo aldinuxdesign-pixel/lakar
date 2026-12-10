@@ -259,6 +259,28 @@ describe('FileTransport: baca dokumen', () => {
     expect(!nope.ok && nope.error.code).toBe('NOT_FOUND');
   });
 
+  it('inspect node bebas v20 dan turunannya (paritas list_boards)', async () => {
+    const { file } = await fixture('free-inspect');
+    const t = transport(file);
+    const e = await t.call<{ created: { id: string }[] }>('/execute', {
+      code: `const fr=add(null,{type:'frame',name:'Free Frame',position:'absolute',x:1500,y:0,width:200,height:150}); add(fr,{type:'rect',name:'Inside',position:'absolute',x:10,y:10,width:50,height:40})`,
+      description: 'node bebas untuk inspect',
+    });
+    expect(e.ok).toBe(true);
+    if (!e.ok) return;
+    const [freeId, childId] = e.data.created.map((c) => c.id);
+    const boards = await t.call<{ freeNodes?: { id: string }[] }>('/boards', {});
+    expect(boards.ok && boards.data.freeNodes?.some((b) => b.id === freeId)).toBe(true);
+    for (const id of [freeId, childId]) {
+      const r = await t.call<{ boardId: string; node: { id: string; name: string } }>('/inspect', { id, depth: 2 });
+      expect(r.ok, `${id}: ${!r.ok && JSON.stringify(r.error)}`).toBe(true);
+      if (r.ok) {
+        expect(r.data.boardId).toBe(freeId);
+        expect(r.data.node.id).toBe(id);
+      }
+    }
+  });
+
   it('pages: list, create, switch, tree', async () => {
     const { t, boardId } = await withBoard('halaman');
     const list = await t.call<{ pages: { name: string }[]; active: { name: string } }>('/pages', {});

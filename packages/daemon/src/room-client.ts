@@ -13,7 +13,7 @@
 // Protokol wire diduplikasi tipis dari services/sync/src/protocol.ts (sama seperti sync-client.ts):
 // daemon tidak bergantung pada paket @lakar/sync (arah dependensi EDGES), hanya pada `ws`.
 import WebSocket from 'ws';
-import { ErrorCode, LAKAR_VERSION, LakarDocument, LakarError, SCHEMA_VERSION, type ApiResult, type DocOp } from '@lakar/schema';
+import { ErrorCode, LAKAR_VERSION, LakarDocument, LakarError, OPS_MAX, SCHEMA_VERSION, sanitizePeerDisplayName, type ApiResult, type DocOp } from '@lakar/schema';
 import { DocTransport, applySeeded, type CommitBuild, type DocCommitOutcome, type DocTransportBackend, type DocTransportOptions } from './doc-transport.js';
 
 // ---------------------------------------------------------------------------
@@ -35,6 +35,21 @@ export type ServerMessage =
   | { type: 'peer'; peerId: string; presence: unknown }
   | { type: 'locked'; peerId?: string; by?: string; nodeIds: string[] }
   | { type: 'unlocked'; peerId: string; nodeIds: string[] };
+
+/** `detailCode` penolakan ops karena node sedang di-lock peer lain (viewer memetakannya ke teks UI). */
+export const NODE_LOCKED_DETAIL = 'NODE_LOCKED';
+/** Batas lock per peer yang disimpan (payload jaringan tidak dipercaya). */
+export const PEER_LOCKS_MAX = 500;
+
+/** ID node valid dari daftar mentah jaringan: string non-kosong ≤200 karakter, unik, dibatasi `PEER_LOCKS_MAX`. */
+const cleanIds = (raw: unknown): string[] =>
+  Array.isArray(raw) ? [...new Set(raw.filter((id): id is string => typeof id === 'string' && id.length > 0 && id.length <= 200))].slice(0, PEER_LOCKS_MAX) : [];
+
+/** Salinan peer dengan `locks` bersih (tanpa field bila kosong). */
+const withLocks = (peer: RoomPeer, locks: string[]): RoomPeer => {
+  const { locks: _old, ...rest } = peer;
+  return locks.length ? { ...rest, locks } : rest;
+};
 
 /** Kode close WS: token tak dikenal/salah (CLOSE_BAD_TOKEN di @lakar/sync). */
 const CLOSE_BAD_TOKEN = 4001;
@@ -138,6 +153,232 @@ export const sanitizePeerName = (name: string | undefined): string | undefined =
   return v || undefined;
 };
 
+
+// ---------------------------------------------------------------------------
+// Validasi bentuk pesan server. Server sync adalah peer tepercaya-relatif, tetapi schemaVersion room bisa
+// maju dan token share membuat jaringan peer berada dalam model ancaman; pesan berbentuk salah harus di-drop,
+// bukan mengalir sebagai undefined ke state UI/replika.
+// ---------------------------------------------------------------------------
+
+const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+const isStr = (v: unknown, max = 512): v is string => typeof v === 'string' && v.length > 0 && v.length <= max;
+const isRev = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
+const isId = (v: unknown): v is string => isStr(v, 200);
+const isPresenceSize = (v: unknown): boolean => {
+  try {
+    const j = JSON.stringify(v);
+    return typeof j === 'string' && j.length <= PRESENCE_JSON_MAX;
+  } catch {
+    return false;
+  }
+};
+
+function validPeer(v: unknown): RoomPeer | undefined {
+  if (!isObj(v) || !isId(v.peerId) || !isStr(v.name, 200)) return undefined;
+  if (v.kind !== 'human' && v.kind !== 'agent') return undefined;
+  if (v.access !== 'edit' && v.access !== 'view') return undefined;
+  // Nama peer adalah teks tampil tak tepercaya: Cc/Cf (bidi/zero-width) dibuang, whitespace dinormalisasi,
+  // dan panjangnya mengikuti batas nama outbound; nama yang habis tersanitasi memakai fallback netral.
+  const name = sanitizePeerDisplayName(v.name) ?? 'peer';
+  const out: RoomPeer = { peerId: v.peerId, name, kind: v.kind, access: v.access };
+  if (v.presence !== undefined && isPresenceSize(v.presence)) out.presence = v.presence;
+  const locks = cleanIds(v.locks);
+  if (locks.length) out.locks = locks;
+  return out;
+}
+
+function validRefs(v: unknown): Record<string, string> {
+  if (!isObj(v)) return {};
+  const out: Record<string, string> = {};
+  for (const [k, x] of Object.entries(v).slice(0, 200)) if (isId(k) && isId(x)) out[k] = x;
+  return out;
+}
+
+function validNodeIds(v: unknown): string[] | undefined {
+  if (!Array.isArray(v) || v.length > PEER_LOCKS_MAX) return undefined;
+  const ids = v.filter((x): x is string => isId(x));
+  return ids.length === v.length ? ids : undefined;
+}
+
+/** Batas wire presence (`peer`) — presence JSON valid maks. 16 KiB plus amplop kecil. */
+export const PRESENCE_WIRE_MAX = 20 * 1024;
+/** Batas wire pesan kontrol/peer lain (welcome/ops/ack bukan kontrol kecil). */
+export const CONTROL_WIRE_MAX = 128 * 1024;
+/** Batas wire absolut pesan pembawa dokumen (welcome/ops/ack); juga dipasang sebagai maxPayload ws. */
+export const DOCUMENT_WIRE_MAX = 16 * 1024 * 1024;
+
+const DOCUMENT_WIRE_TYPES = new Set(['welcome', 'ops', 'ack']);
+
+/**
+ * Jenis pesan dari prefix wire TANPA parse JSON. Server protokol menulis `type` sebagai field pertama;
+ * frame ber-whitespace raksasa sebelum `type` sengaja tidak diakui sehingga tidak bisa menghindari cap kecil.
+ */
+function wireType(text: string): string | undefined {
+  return /^\s*\{\s*"type"\s*:\s*"([A-Za-z_]+)"\s*[,}]/.exec(text.slice(0, 256))?.[1];
+}
+
+/** Cap karakter wire untuk jenis pesan ini; jenis tak dikenal memakai cap kontrol. */
+function wireCap(type: string | undefined): number {
+  if (type === 'peer') return PRESENCE_WIRE_MAX;
+  return type !== undefined && DOCUMENT_WIRE_TYPES.has(type) ? DOCUMENT_WIRE_MAX : CONTROL_WIRE_MAX;
+}
+
+/** Panjang byte wire mentah tanpa men-decode frame besar (ws default memberi Buffer). */
+function wireBytes(raw: unknown): number {
+  if (typeof raw === 'string') return Buffer.byteLength(raw);
+  if (Buffer.isBuffer(raw)) return raw.length;
+  if (raw instanceof ArrayBuffer) return raw.byteLength;
+  if (ArrayBuffer.isView(raw)) return raw.byteLength;
+  if (Array.isArray(raw)) return raw.reduce((n, x) => n + wireBytes(x), 0);
+  return Buffer.byteLength(String(raw));
+}
+
+/** Prefix ASCII/UTF-8 kecil untuk mengenali `type` tanpa men-decode seluruh frame. */
+function wirePrefix(raw: unknown): string {
+  if (typeof raw === 'string') return raw.slice(0, 256);
+  if (Buffer.isBuffer(raw)) return raw.subarray(0, 256).toString('utf8');
+  if (raw instanceof ArrayBuffer) return Buffer.from(raw, 0, Math.min(256, raw.byteLength)).toString('utf8');
+  if (ArrayBuffer.isView(raw)) return Buffer.from(raw.buffer, raw.byteOffset, Math.min(256, raw.byteLength)).toString('utf8');
+  return String(raw).slice(0, 256);
+}
+
+/** Parse + validasi batas luar pesan JSON server. `doc`/`ops` tetap divalidasi schema/core di titik konsumsi. */
+export function parseServerMessage(raw: unknown): ServerMessage | undefined {
+  // Cap byte ditegakkan dari panjang wire mentah SEBELUM decode penuh maupun JSON.parse: frame presence/kontrol
+  // raksasa tidak boleh memakan memori/CPU parse. maxPayload ws adalah backstop absolut untuk pesan dokumen.
+  if (wireBytes(raw) > wireCap(wireType(wirePrefix(raw)))) return undefined;
+  const text = String(raw);
+  let v: unknown;
+  try {
+    v = JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+  if (!isObj(v) || typeof v.type !== 'string') return undefined;
+  switch (v.type) {
+    case 'welcome': {
+      if (!isId(v.peerId) || !isRev(v.rev) || !isObj(v.doc) || !Array.isArray(v.peers) || v.peers.length > 500) return undefined;
+      const peers = v.peers.map(validPeer).filter((x): x is RoomPeer => x !== undefined);
+      return { type: 'welcome', peerId: v.peerId, rev: v.rev, doc: v.doc, peers };
+    }
+    case 'peer_join': {
+      const peer = validPeer(v.peer);
+      return peer ? { type: 'peer_join', peer } : undefined;
+    }
+    case 'peer_leave':
+      return isId(v.peerId) ? { type: 'peer_leave', peerId: v.peerId } : undefined;
+    case 'ack':
+      if (!isRev(v.rev) || !Array.isArray(v.created) || v.created.length > 500 || !isStr(v.seed, 200) || !isStr(v.at, 100)) return undefined;
+      return { type: 'ack', rev: v.rev, refs: validRefs(v.refs), created: v.created, seed: v.seed, at: v.at };
+    case 'ops':
+      if (!isRev(v.rev) || !Array.isArray(v.ops) || v.ops.length > OPS_MAX || !isStr(v.seed, 200) || !isStr(v.at, 100) || !isObj(v.from) || !isId(v.from.peerId) || typeof v.from.name !== 'string' || typeof v.from.kind !== 'string') return undefined;
+      return { type: 'ops', rev: v.rev, ops: v.ops as DocOp[], seed: v.seed, at: v.at, from: { peerId: v.from.peerId, name: sanitizePeerDisplayName(v.from.name) ?? 'peer', kind: v.from.kind.slice(0, 50) } };
+    case 'rejected':
+      return isRev(v.rev) ? { type: 'rejected', rev: v.rev } : undefined;
+    case 'opError':
+      if (!isObj(v.error) || !isStr(v.error.code, 100) || typeof v.error.message !== 'string' || v.error.message.length > 2000) return undefined;
+      return { type: 'opError', error: { code: v.error.code, message: v.error.message, hint: typeof v.error.hint === 'string' ? v.error.hint.slice(0, 1000) : undefined } };
+    case 'peer':
+      return isId(v.peerId) ? { type: 'peer', peerId: v.peerId, presence: v.presence } : undefined;
+    case 'locked': {
+      const nodeIds = validNodeIds(v.nodeIds);
+      return nodeIds ? { type: 'locked', peerId: isId(v.peerId) ? v.peerId : undefined, by: typeof v.by === 'string' ? (sanitizePeerDisplayName(v.by) ?? 'peer') : undefined, nodeIds } : undefined;
+    }
+    case 'unlocked': {
+      const nodeIds = validNodeIds(v.nodeIds);
+      return nodeIds && isId(v.peerId) ? { type: 'unlocked', peerId: v.peerId, nodeIds } : undefined;
+    }
+    default:
+      return undefined;
+  }
+}
+
+
+/** Batas ukuran payload presence satu peer (ephemeral; dokumen/ops tidak dibatasi di sini). */
+export const PRESENCE_JSON_MAX = 16 * 1024;
+/** Batas pesan presence per peer: klien viewer normal mengirim ≈20 Hz; 30 Hz memberi ruang tetapi menghentikan flood. */
+export const PRESENCE_RATE_MAX = 30;
+export const PRESENCE_RATE_WINDOW_MS = 1000;
+
+/** Payload presence cukup kecil untuk disimpan/diteruskan UI? (presence ephemeral, jadi payload besar dibuang). */
+export function presenceWithinLimit(presence: unknown): boolean {
+  if (presence === undefined) return false;
+  try {
+    return (JSON.stringify(presence)?.length ?? 0) <= PRESENCE_JSON_MAX;
+  } catch {
+    return false;
+  }
+}
+
+/** Laju presence agregat berkelanjutan per koneksi (token bucket). */
+export const PRESENCE_GLOBAL_RATE_MAX = 120;
+/** Burst presence agregat per koneksi; cukup untuk welcome berisi banyak presence awal. */
+export const PRESENCE_GLOBAL_BURST_MAX = 240;
+/** Batas peerId yang dilacak limiter (memori tetap meski peer rejoin dengan id baru terus). */
+export const PRESENCE_TRACKED_PEERS_MAX = 256;
+
+/**
+ * Rate limiter presence masuk: window per peer + token bucket agregat per koneksi.
+ * Batas ini hanya pertahanan sisi klien: peerId bisa dipilih ulang saat rejoin, jadi ketahanan
+ * rejoin sejati tetap membutuhkan penegakan di sync server (sudah dicatat di deferred-work). Bucket
+ * agregat memastikan rejoin tidak menambah anggaran presence total koneksi ini.
+ */
+export class PresenceRateLimiter {
+  readonly #hits = new Map<string, number[]>();
+  #tokens = PRESENCE_GLOBAL_BURST_MAX;
+  #at: number;
+  constructor(private readonly now: () => number = () => Date.now()) {
+    this.#at = now();
+  }
+
+  #refill(t: number): void {
+    const elapsed = Math.max(0, t - this.#at);
+    this.#at = t;
+    this.#tokens = Math.min(PRESENCE_GLOBAL_BURST_MAX, this.#tokens + (elapsed * PRESENCE_GLOBAL_RATE_MAX) / 1000);
+  }
+
+  /** Ingat hits peer sebagai entri paling baru; evict tertua di atas cap. */
+  #remember(peerId: string, hits: number[]): void {
+    this.#hits.delete(peerId);
+    this.#hits.set(peerId, hits);
+    while (this.#hits.size > PRESENCE_TRACKED_PEERS_MAX) {
+      const oldest = [...this.#hits.keys()].find((id) => id !== peerId);
+      if (oldest === undefined) break;
+      this.#hits.delete(oldest);
+    }
+  }
+
+  /** Satu presence dari peer boleh lewat? Kostenya dihitung per peer DAN bucket agregat koneksi. */
+  allow(peerId: string): boolean {
+    const t = this.now();
+    this.#refill(t);
+    const hits = (this.#hits.get(peerId) ?? []).filter((x) => t - x < PRESENCE_RATE_WINDOW_MS);
+    if (this.#tokens < 1) {
+      this.#remember(peerId, hits);
+      return false;
+    }
+    if (hits.length >= PRESENCE_RATE_MAX) {
+      this.#remember(peerId, hits);
+      return false;
+    }
+    this.#tokens -= 1;
+    hits.push(t);
+    this.#remember(peerId, hits);
+    return true;
+  }
+
+  /** Lepas state peer yang keluar room. */
+  evict(peerId: string): void {
+    this.#hits.delete(peerId);
+  }
+
+  /** Welcome authoritative: hanya peer dalam daftar itu yang masih dilacak. */
+  retain(peerIds: readonly string[]): void {
+    const keep = new Set(peerIds);
+    for (const id of [...this.#hits.keys()]) if (!keep.has(id)) this.#hits.delete(id);
+  }
+}
+
 /**
  * `RoomClient` menjaga replika dokumen room dan menjadi `DocTransportBackend` bagi `backend`
  * (DocTransport): route `/execute`, `/pages`, `/comments`, `/analyze`, `/viewer/undo|redo`,
@@ -169,6 +410,7 @@ export class RoomClient implements DocTransportBackend {
   /** Penunggu `waitReady()` (resolve saat welcome, reject saat fatal). */
   readonly #readyWaiters: { resolve: () => void; reject: (e: Error) => void }[] = [];
   readonly #startedAt = new Date();
+  readonly #presenceRate = new PresenceRateLimiter();
 
   constructor(url: string, token: string, options: RoomClientOptions = {}) {
     if (!token) throw new Error('klien room butuh capability token room (field `token` untuk edit, `viewToken` untuk baca)');
@@ -202,7 +444,7 @@ export class RoomClient implements DocTransportBackend {
   /** Buka koneksi WS baru (dipanggil ulang oleh penjadwal reconnect). */
   #connect(): void {
     if (this.#stopped || this.#fatal) return;
-    const ws = new WebSocket(this.#wsUrl());
+    const ws = new WebSocket(this.#wsUrl(), { maxPayload: DOCUMENT_WIRE_MAX });
     this.#ws = ws;
     // Serial: handler async tidak boleh berjalan bersamaan — apply yang tersuspend tidak boleh
     // memasang replika basi DI ATAS welcome/resync yang sudah memasang state lebih baru.
@@ -260,13 +502,26 @@ export class RoomClient implements DocTransportBackend {
     }
   }
 
+  /** Presence masuk boleh dipakai UI? Ukuran dan kuota per-peer+agregat dihitung sekali di sini. */
+  #acceptPresence(peerId: string, presence: unknown): boolean {
+    return presenceWithinLimit(presence) && this.#presenceRate.allow(peerId);
+  }
+
+  /** Peer dari welcome/peer_join: presence yang dibawanya juga memakan kuota agregat (anti bypass rejoin). */
+  #admitPeer(peer: RoomPeer): RoomPeer {
+    if (peer.presence === undefined || this.#acceptPresence(peer.peerId, peer.presence)) return peer;
+    const { presence: _drop, ...rest } = peer;
+    return rest;
+  }
+
   async #onMessage(raw: unknown): Promise<void> {
-    let msg: ServerMessage;
+    let msg: ServerMessage | undefined;
     try {
-      msg = JSON.parse(String(raw)) as ServerMessage;
+      msg = parseServerMessage(raw);
     } catch {
       return;
     }
+    if (!msg) return;
     switch (msg.type) {
       case 'welcome': {
         // Dokumen room dipastikan skema terkini oleh server (create menolak versi lama); validasi
@@ -288,7 +543,11 @@ export class RoomClient implements DocTransportBackend {
         this.#replica = { doc, rev: msg.rev };
         this.#peerId = msg.peerId;
         this.#peers.clear();
-        for (const p of msg.peers) this.#peers.set(p.peerId, p);
+        this.#presenceRate.retain([msg.peerId, ...msg.peers.map((p) => p.peerId)]);
+        for (const p of msg.peers) {
+          const admitted = this.#admitPeer(p);
+          this.#peers.set(admitted.peerId, withLocks(admitted, cleanIds(admitted.locks)));
+        }
         this.#connected = true;
         this.#attempt = 0;
         this.#opts.hooks?.onDoc?.(doc, prevDoc);
@@ -404,34 +663,61 @@ export class RoomClient implements DocTransportBackend {
           const pending = this.#pending;
           this.#pending = undefined;
           pending.reject(
-            new LakarError('CONFLICT', `ops menyentuh node yang sedang di-lock peer ${msg.by} (${msg.nodeIds.join(', ')})`, {
+            new LakarError('CONFLICT', `ops menyentuh node yang sedang di-lock peer ${msg.by} (${cleanIds(msg.nodeIds).join(', ')})`, {
               hint: 'lock bersifat sementara (TTL 2 detik); ulangi sebentar lagi',
               retryable: true,
+              detailCode: NODE_LOCKED_DETAIL,
             }),
           );
           this.#pump();
+          return;
         }
+        // Bentuk siaran (`peerId`, tanpa `by`): peer lain mulai mengedit node ini → simpan di `locks` peer itu.
+        if (msg.by === undefined) this.#updateLocks(msg.peerId, msg.nodeIds, true);
         return;
       }
-      case 'peer_join':
-        this.#peers.set(msg.peer.peerId, msg.peer);
+      case 'peer_join': {
+        const admitted = this.#admitPeer(msg.peer);
+        this.#peers.set(admitted.peerId, withLocks(admitted, cleanIds(admitted.locks)));
         this.#opts.hooks?.onPeers?.([...this.#peers.values()], this.#connected);
         return;
+      }
       case 'peer_leave':
         this.#peers.delete(msg.peerId);
+        this.#presenceRate.evict(msg.peerId);
         this.#opts.hooks?.onPeers?.([...this.#peers.values()], this.#connected);
         return;
       case 'peer': {
+        // Presence ephemeral dan tidak dipercaya: payload raksasa/flood dibuang di tepi klien sebelum
+        // ActivityBus/React menyimpannya. Pesan dokumen/ops tidak lewat jalur ini.
+        if (!this.#acceptPresence(msg.peerId, msg.presence)) return;
         const p = this.#peers.get(msg.peerId);
         if (p) p.presence = msg.presence;
         this.#opts.hooks?.onPresence?.(msg.peerId, msg.presence);
         return;
       }
       case 'unlocked':
+        this.#updateLocks(msg.peerId, msg.nodeIds, false);
         return;
       default:
         return;
     }
+  }
+
+  /**
+   * Tambah/lepas lock node milik peer lain (siaran `locked`/`unlocked`) lalu kabari `onPeers`. Peer tak dikenal,
+   * diri sendiri, atau tanpa perubahan → diam (tidak ada event peers kosong).
+   */
+  #updateLocks(peerId: unknown, nodeIds: unknown, add: boolean): void {
+    if (typeof peerId !== 'string' || peerId === this.#peerId) return;
+    const peer = this.#peers.get(peerId);
+    if (!peer) return;
+    const ids = cleanIds(nodeIds);
+    const prev = peer.locks ?? [];
+    const next = add ? [...new Set([...prev, ...ids])].slice(0, PEER_LOCKS_MAX) : prev.filter((id) => !ids.includes(id));
+    if (next.length === prev.length && next.every((id, i) => id === prev[i])) return;
+    this.#peers.set(peerId, withLocks(peer, next));
+    this.#opts.hooks?.onPeers?.([...this.#peers.values()], this.#connected);
   }
 
   /** Tolak commit di udara + antrean (koneksi putus, fatal, atau klien ditutup). Idempotent. */

@@ -41,3 +41,27 @@ describe('DocTransport ignoredStyles', () => {
     expect(r.data.created.map((c: { id: string }) => c.id)).toEqual([refs.r1, refs.r2, refs.r3]);
   });
 });
+
+
+describe('DocTransport free roots', () => {
+  it('inspect node bebas v20 dan turunannya (paritas list_boards)', async () => {
+    const b = backendSeeded();
+    const transport = new DocTransport(b.backend);
+    const e = await transport.call<{ created: { id: string }[] }>('/execute', {
+      code: `const fr=add(null,{type:'frame',name:'Free Frame',position:'absolute',x:1500,y:0,width:200,height:150}); add(fr,{type:'rect',name:'Inside',position:'absolute',x:10,y:10,width:50,height:40})`,
+      description: 'node bebas untuk inspect',
+    });
+    if (!e.ok) expect.unreachable(JSON.stringify(e.error));
+    const [freeId, childId] = e.data.created.map((c) => c.id);
+    const boards = await transport.call<{ freeNodes?: { id: string }[] }>('/boards', {});
+    expect(boards.ok && boards.data.freeNodes?.some((x) => x.id === freeId)).toBe(true);
+    for (const id of [freeId, childId]) {
+      const r = await transport.call<{ boardId: string; node: { id: string } }>('/inspect', { id, depth: 2 });
+      expect(r.ok, `${id}: ${!r.ok && JSON.stringify(r.error)}`).toBe(true);
+      if (r.ok) {
+        expect(r.data.boardId).toBe(freeId);
+        expect(r.data.node.id).toBe(id);
+      }
+    }
+  });
+});

@@ -164,7 +164,7 @@ export function CustomPresetGroup({
 }) {
   return (
     <div className="frame-presets-group custom">
-      <div className="frame-presets-label">custom</div>
+      <div className="frame-presets-label">Custom</div>
       {list.map((p, i) => (
         <div key={`${p.name}-${p.width}x${p.height}`} className="frame-preset-custom">
           <button type="button" className="frame-preset" onClick={() => onPick(customDevicePreset(p))}>

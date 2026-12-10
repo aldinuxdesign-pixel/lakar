@@ -2,8 +2,9 @@
 // duplikat, hapus, urutan z, align, distribute, nudge, pilih semua, dan edit teks. Tiap aksi menjadi satu plan berisi
 // daftar `DocOp` untuk satu permintaan route ops (AD-7); invers dari respons route masuk tumpukan undo (AD-8).
 // Murni: tanpa DOM dan tanpa IO. `scene` = pohon geometri board halaman aktif (gesture.ts, koordinat halaman).
+import { copyName, isAutoTextName, textLayerName } from './layerNames.js';
 import type { DocOp } from '@lakar/schema';
-import { indexGeo, moveOps, unionBox, type Box, type GeoNode } from './gesture.js';
+import { indexGeo, isUnpickable, moveOps, unionBox, type Box, type GeoNode } from './gesture.js';
 
 /** Bulat ke integer tanpa -0. */
 const rnd = (v: number): number => Math.round(v) + 0;
@@ -12,6 +13,9 @@ export type AlignAction = 'align-left' | 'align-center' | 'align-right' | 'align
 export type DistributeAction = 'distribute-h' | 'distribute-v';
 /** Aksi komponen (epic komponen story 4): jadikan seleksi master, dan detach instance. */
 export type ComponentAction = 'create-component' | 'detach';
+/** Status layer paritas Figma (v20): Show/Hide ⇧⌘H, Lock/Unlock ⇧⌘L, Flip horizontal ⇧H / vertical ⇧V. */
+export type LayerStateAction = 'hide' | 'lock' | 'flip-h' | 'flip-v';
+export const LAYER_STATE_ACTIONS: readonly LayerStateAction[] = ['hide', 'lock', 'flip-h', 'flip-v'];
 /**
  * Paritas Figma (spec-canvas-shortcuts): `front`/`back` = ujung z (selain `forward`/`backward` satu langkah),
  * `wrap-frame` = bungkus dalam frame (mekanika group, nama "Frame"), `auto-layout`/`unlayout` = `layout` row ↔ none,
@@ -31,6 +35,8 @@ export type EditAction =
   | 'auto-layout'
   | 'unlayout'
   | 'fit-content'
+  | 'tidy-up'
+  | LayerStateAction
   | AlignAction
   | DistributeAction
   | ComponentAction;
@@ -51,6 +57,8 @@ export const EDIT_ACTIONS: readonly EditAction[] = [
   'auto-layout',
   'unlayout',
   'fit-content',
+  'tidy-up',
+  ...LAYER_STATE_ACTIONS,
   ...ALIGN_ACTIONS,
   ...DISTRIBUTE_ACTIONS,
   'create-component',
@@ -97,21 +105,52 @@ const originOf = (n: GeoNode) => ({ x: n.box.x - n.x, y: n.box.y - n.y });
 
 const SAME_PARENT = 'Select layers in the same parent to group';
 
-function planGroup(scene: readonly GeoNode[], index: ReadonlyMap<string, GeoNode>, ids: readonly string[], name = 'Group', layout: 'none' | 'row' = 'none'): PlanResult {
+/**
+ * Arah dan jarak auto layout dari susunan anggota absolut (paritas Figma Shift+A): sebaran pusat terbesar menentukan
+ * arah, anggota diurutkan menurut posisi di sumbu itu, gap = rata-rata celah antar-tetangga (min 0, dibulatkan).
+ */
+export function inferAutoLayout(boxes: readonly { x: number; y: number; w: number; h: number }[]): { layout: 'row' | 'column'; order: number[]; gap: number } {
+  const cx = boxes.map((b) => b.x + b.w / 2);
+  const cy = boxes.map((b) => b.y + b.h / 2);
+  const spread = (v: number[]) => (v.length ? Math.max(...v) - Math.min(...v) : 0);
+  const layout = spread(cy) > spread(cx) ? 'column' : 'row';
+  const start = (b: { x: number; y: number }) => (layout === 'row' ? b.x : b.y);
+  const size = (b: { w: number; h: number }) => (layout === 'row' ? b.w : b.h);
+  const order = boxes.map((_, i) => i).sort((a, b) => start(boxes[a]!) - start(boxes[b]!) || a - b);
+  const gaps = order.slice(1).map((i, k) => start(boxes[i]!) - (start(boxes[order[k]!]!) + size(boxes[order[k]!]!)));
+  const gap = gaps.length ? Math.max(0, Math.round(gaps.reduce((a, b) => a + b, 0) / gaps.length)) : 0;
+  return { layout, order, gap };
+}
+
+function planGroup(scene: readonly GeoNode[], index: ReadonlyMap<string, GeoNode>, ids: readonly string[], name = 'Group', layout: 'none' | 'row' = 'none', pageId?: string, nameFor?: (base: string) => string): PlanResult {
   const members = topMost(index, ids);
   if (!members.length) return undefined;
   if (members.some((m) => m.type === 'board')) return { error: `Boards can't be ${layout === 'row' ? 'auto-laid out' : 'grouped'}` };
   const parentId = members[0]!.parentId;
-  if (!parentId || members.some((m) => m.parentId !== parentId)) return { error: SAME_PARENT };
+  // Node bebas di halaman (v20): dibungkus frame bebas di halaman yang sama (koordinat halaman).
+  const atPage = members.every((m) => m.parentId === undefined);
+  if (!atPage && (!parentId || members.some((m) => m.parentId !== parentId))) return { error: SAME_PARENT };
+  const container: string | null = atPage ? (pageId ?? null) : parentId!;
   const siblings = siblingsOf(scene, index, members[0]!);
   const at = (m: GeoNode) => siblings.findIndex((s) => s.id === m.id);
-  const ordered = [...members].sort((a, b) => at(a) - at(b));
+  let ordered = [...members].sort((a, b) => at(a) - at(b));
   const u = unionBox(ordered.map((m) => m.box))!;
   const flow = ordered.some((m) => !m.absolute);
   const anchor = flow ? at(ordered[0]!) : at(ordered[ordered.length - 1]!);
   const memberIds = new Set(ordered.map((m) => m.id));
   const finalIndex = siblings.filter((s, i) => i < anchor && !memberIds.has(s.id)).length;
-  const frame: Record<string, unknown> = { type: 'frame', name, layout, width: Math.max(1, rnd(u.w)), height: Math.max(1, rnd(u.h)) };
+  // Nama bawaan Figma: "Group N", dan "Frame N" untuk bungkus frame/auto layout (tanpa `nameFor`: nama dasar).
+  const nodeName = nameFor ? nameFor(name === 'Group' ? 'Group' : 'Frame') : name;
+  const frame: Record<string, unknown> = { type: 'frame', name: nodeName, layout, width: Math.max(1, rnd(u.w)), height: Math.max(1, rnd(u.h)) };
+  if (layout !== 'none' && !flow) {
+    // Anggota absolut → auto layout seperti Figma: arah + gap dari susunan, urutan menurut posisi, ukuran hug.
+    const inferred = inferAutoLayout(ordered.map((m) => m.box));
+    ordered = inferred.order.map((i) => ordered[i]!);
+    frame.layout = inferred.layout;
+    if (inferred.gap) frame.gap = inferred.gap;
+    delete frame.width;
+    delete frame.height;
+  }
   // Asal frame: anggota absolut pertama memberi asal koordinat parent, jadi x/y anak = x/y lama − x/y frame (persis).
   let fx = rnd(u.x);
   let fy = rnd(u.y);
@@ -121,7 +160,7 @@ function planGroup(scene: readonly GeoNode[], index: ReadonlyMap<string, GeoNode
     fy = rnd(u.y - o.y);
     Object.assign(frame, { position: 'absolute', x: fx, y: fy });
   }
-  const ops: DocOp[] = [{ op: 'add', parentId, node: frame, ref: 'group' }];
+  const ops: DocOp[] = [{ op: 'add', parentId: container, node: frame, ref: 'group' }];
   for (const m of ordered) {
     ops.push({ op: 'move', id: m.id, parentId: '@group' });
     // Auto layout: anak jadi flow (`null` menghapus posisi absolut); grup: tetap absolut relatif frame baru.
@@ -131,7 +170,7 @@ function planGroup(scene: readonly GeoNode[], index: ReadonlyMap<string, GeoNode
         : { position: 'absolute', x: flow ? rnd(m.box.x - u.x) : rnd(m.box.x - originOf(ordered[0]!).x) - fx, y: flow ? rnd(m.box.y - u.y) : rnd(m.box.y - originOf(ordered[0]!).y) - fy };
     ops.push({ op: 'update', id: m.id, patch });
   }
-  ops.push({ op: 'move', id: '@group', parentId, index: finalIndex });
+  ops.push({ op: 'move', id: '@group', parentId: container, index: finalIndex });
   return { ops, label: named(name === 'Group' ? 'Group' : name === 'Frame' ? 'Frame selection' : 'Add auto layout to', ordered), select: { refs: ['group'] } };
 }
 
@@ -139,7 +178,7 @@ function planGroup(scene: readonly GeoNode[], index: ReadonlyMap<string, GeoNode
  * Auto layout (Shift+A, Figma): satu frame → `layout:'row'`; multi/satu non-frame → dibungkus frame `layout:'row'`
  * bernama "Auto layout" (mekanika `planGroup`, anak jadi flow). `unlayout` (Alt+Shift+A): `layout` → 'none'.
  */
-function planAutoLayout(scene: readonly GeoNode[], index: ReadonlyMap<string, GeoNode>, ids: readonly string[]): PlanResult {
+function planAutoLayout(scene: readonly GeoNode[], index: ReadonlyMap<string, GeoNode>, ids: readonly string[], pageId?: string, nameFor?: (base: string) => string): PlanResult {
   const members = topMost(index, ids);
   if (!members.length) return undefined;
   if (members.length === 1 && members[0]!.type === 'frame') {
@@ -147,7 +186,7 @@ function planAutoLayout(scene: readonly GeoNode[], index: ReadonlyMap<string, Ge
     if (members[0]!.layout === 'row' || members[0]!.layout === 'column' || members[0]!.layout === 'grid') return undefined;
     return { ops: [{ op: 'update', id: members[0]!.id, patch: { layout: 'row' } }], label: label(`Add auto layout to ${members[0]!.name}`) };
   }
-  return planGroup(scene, index, ids, 'Auto layout', 'row');
+  return planGroup(scene, index, ids, 'Auto layout', 'row', pageId, nameFor);
 }
 
 function planUnlayout(_scene: readonly GeoNode[], index: ReadonlyMap<string, GeoNode>, ids: readonly string[]): PlanResult {
@@ -222,18 +261,38 @@ function planUngroup(scene: readonly GeoNode[], index: ReadonlyMap<string, GeoNo
   return { ops, label: named('Ungroup', frames), select: { ids: lifted } };
 }
 
-function planDuplicate(index: ReadonlyMap<string, GeoNode>, ids: readonly string[]): PlanResult {
+function planDuplicate(index: ReadonlyMap<string, GeoNode>, ids: readonly string[], nameFor?: (base: string) => string): PlanResult {
   const members = topMost(index, ids);
   if (!members.length) return undefined;
   const refs: string[] = [];
   const ops: DocOp[] = members.map((m, k) => {
     const ref = `dup${k}`;
     refs.push(ref);
-    if (m.type === 'board') return { op: 'duplicate', id: m.id, patch: { x: rnd(m.x + m.box.w + BOARD_GAP) }, ref };
-    if (m.absolute) return { op: 'duplicate', id: m.id, patch: { x: rnd(m.x + DUPLICATE_OFFSET), y: rnd(m.y + DUPLICATE_OFFSET) }, ref };
-    return { op: 'duplicate', id: m.id, ref };
+    // Nama bawaan dinomori ulang (Figma: salinan "Frame 1" = "Frame 2"); nama manual tetap.
+    const name = copyName(m.name, nameFor);
+    const rename = name ? { name } : {};
+    if (m.type === 'board') return { op: 'duplicate', id: m.id, patch: { x: rnd(m.x + m.box.w + BOARD_GAP), ...rename }, ref };
+    if (m.absolute) return { op: 'duplicate', id: m.id, patch: { x: rnd(m.x + DUPLICATE_OFFSET), y: rnd(m.y + DUPLICATE_OFFSET), ...rename }, ref };
+    return name ? { op: 'duplicate', id: m.id, patch: rename, ref } : { op: 'duplicate', id: m.id, ref };
   });
   return { ops, label: named('Duplicate', members), select: { refs } };
+}
+
+const STATE_KEY: Record<LayerStateAction, 'hidden' | 'locked' | 'flipX' | 'flipY'> = { hide: 'hidden', lock: 'locked', 'flip-h': 'flipX', 'flip-v': 'flipY' };
+
+/**
+ * Toggle status layer (Figma): Show/Hide dan Lock/Unlock — bila semua anggota sudah aktif → matikan, selain itu
+ * aktifkan semua (satu commit). Flip membalik tiap anggota sendiri-sendiri. `false` disimpan sebagai kunci dihapus.
+ */
+function planLayerState(index: ReadonlyMap<string, GeoNode>, ids: readonly string[], kind: LayerStateAction): PlanResult {
+  const members = topMost(index, ids).filter((m) => m.type !== 'board');
+  if (!members.length) return undefined;
+  const key = STATE_KEY[kind];
+  const flip = kind === 'flip-h' || kind === 'flip-v';
+  const allOn = members.every((m) => m[key] === true);
+  const ops: DocOp[] = members.map((m) => ({ op: 'update', id: m.id, patch: { [key]: (flip ? m[key] !== true : !allOn) ? true : null } }));
+  const verb = kind === 'hide' ? (allOn ? 'Show' : 'Hide') : kind === 'lock' ? (allOn ? 'Unlock' : 'Lock') : kind === 'flip-h' ? 'Flip horizontal' : 'Flip vertical';
+  return { ops, label: named(verb, members) };
 }
 
 function planDelete(index: ReadonlyMap<string, GeoNode>, ids: readonly string[]): PlanResult {
@@ -336,6 +395,56 @@ function planDistribute(index: ReadonlyMap<string, GeoNode>, ids: readonly strin
   return { ops, label: named(h ? 'Distribute horizontally' : 'Distribute vertically', sorted) };
 }
 
+/**
+ * Tidy up (Figma ⌃⌥T): node absolut terpilih dalam satu parent disusun jadi grid rapi. Baris dideteksi dari urutan
+ * pusat-y (node masuk baris berjalan bila pusatnya di dalam rentang vertikal baris itu), kolom diurutkan x. Jarak
+ * horizontal = rata-rata celah antar-node sebaris (≥ 0, dibulatkan), jarak vertikal = rata-rata celah antar-baris;
+ * pojok kiri atas grid tetap di pojok kiri atas seleksi semula.
+ */
+export function planTidyUp(index: ReadonlyMap<string, GeoNode>, ids: readonly string[]): PlanResult {
+  const nodes = topMost(index, ids).filter((n) => n.absolute && !composite(n));
+  if (nodes.length < 2 || new Set(nodes.map((n) => n.parentId ?? '')).size > 1) return undefined;
+  const byY = [...nodes].sort((a, b) => a.box.y + a.box.h / 2 - (b.box.y + b.box.h / 2) || a.box.x - b.box.x);
+  const rows: GeoNode[][] = [];
+  let bottom = -Infinity;
+  for (const n of byY) {
+    const cy = n.box.y + n.box.h / 2;
+    const row = rows[rows.length - 1];
+    if (row && cy <= bottom) {
+      row.push(n);
+      bottom = Math.max(bottom, n.box.y + n.box.h);
+    } else {
+      rows.push([n]);
+      bottom = n.box.y + n.box.h;
+    }
+  }
+  for (const r of rows) r.sort((a, b) => a.box.x - b.box.x || a.id.localeCompare(b.id));
+  const gapsX = rows.flatMap((r) => r.slice(1).map((n, i) => n.box.x - (r[i]!.box.x + r[i]!.box.w)));
+  const rowTop = (r: readonly GeoNode[]) => Math.min(...r.map((n) => n.box.y));
+  const rowBottom = (r: readonly GeoNode[]) => Math.max(...r.map((n) => n.box.y + n.box.h));
+  const gapsY = rows.slice(1).map((r, i) => rowTop(r) - rowBottom(rows[i]!));
+  const avg = (xs: readonly number[]) => (xs.length ? Math.max(0, Math.round(xs.reduce((s, v) => s + v, 0) / xs.length)) : 0);
+  const gx = gapsX.length ? avg(gapsX) : 0;
+  const gy = gapsY.length ? avg(gapsY) : gx;
+  const left = Math.min(...nodes.map((n) => n.box.x));
+  // Kolom sejajar antar-baris: lebar kolom ke-i = node terlebar di kolom itu.
+  const cols = Math.max(...rows.map((r) => r.length));
+  const colW = Array.from({ length: cols }, (_, i) => Math.max(0, ...rows.map((r) => r[i]?.box.w ?? 0)));
+  const ops: DocOp[] = [];
+  let y = rowTop(rows[0]!);
+  for (const r of rows) {
+    let x = left;
+    r.forEach((n, i) => {
+      const op = shiftOp(n, x - n.box.x, y - n.box.y);
+      if (op) ops.push(op);
+      x += (rows.length > 1 ? colW[i]! : n.box.w) + gx;
+    });
+    y += Math.max(...r.map((n) => n.box.h)) + gy;
+  }
+  if (!ops.length) return undefined;
+  return { ops, label: named('Tidy up', nodes) };
+}
+
 /** Alamat komposit (isi instance, AD-12): hanya bisa di-update/reset, bukan dipindah/dihapus/diduplikat. */
 const composite = (n: GeoNode) => n.id.includes('/');
 /** Aksi yang memindah/menghapus/menyalin node tersimpan: nonaktif bila seleksi memuat alamat komposit. */
@@ -390,7 +499,8 @@ function planDetach(index: ReadonlyMap<string, GeoNode>, ids: readonly string[])
 }
 
 /** Rencana aksi `kind` untuk seleksi `ids` di `scene`. */
-export function planAction(kind: EditAction, scene: readonly GeoNode[], ids: readonly string[]): PlanResult {
+/** `pageId` = halaman aktif: tujuan frame pembungkus node bebas (v20) saat Group/Frame/Auto layout di kanvas. */
+export function planAction(kind: EditAction, scene: readonly GeoNode[], ids: readonly string[], pageId?: string, nameFor?: (base: string) => string): PlanResult {
   const index = indexGeo(scene);
   if (STRUCTURAL.has(kind) && topMost(index, ids).some(composite)) return undefined;
   switch (kind) {
@@ -402,11 +512,11 @@ export function planAction(kind: EditAction, scene: readonly GeoNode[], ids: rea
     case 'detach':
       return planDetach(index, ids);
     case 'group':
-      return planGroup(scene, index, ids);
+      return planGroup(scene, index, ids, 'Group', 'none', pageId, nameFor);
     case 'ungroup':
       return planUngroup(scene, index, ids);
     case 'duplicate':
-      return planDuplicate(index, ids);
+      return planDuplicate(index, ids, nameFor);
     case 'delete':
       return planDelete(index, ids);
     case 'forward':
@@ -416,9 +526,9 @@ export function planAction(kind: EditAction, scene: readonly GeoNode[], ids: rea
     case 'back':
       return planZEdge(scene, index, ids, kind);
     case 'wrap-frame':
-      return planGroup(scene, index, ids, 'Frame');
+      return planGroup(scene, index, ids, 'Frame', 'none', pageId, nameFor);
     case 'auto-layout':
-      return planAutoLayout(scene, index, ids);
+      return planAutoLayout(scene, index, ids, pageId, nameFor);
     case 'unlayout':
       return planUnlayout(scene, index, ids);
     case 'fit-content':
@@ -426,6 +536,13 @@ export function planAction(kind: EditAction, scene: readonly GeoNode[], ids: rea
     case 'distribute-h':
     case 'distribute-v':
       return planDistribute(index, ids, kind);
+    case 'tidy-up':
+      return planTidyUp(index, ids);
+    case 'hide':
+    case 'lock':
+    case 'flip-h':
+    case 'flip-v':
+      return planLayerState(index, ids, kind);
     default:
       return planAlign(index, ids, kind);
   }
@@ -463,6 +580,10 @@ export function actionState(scene: readonly GeoNode[], ids: readonly string[]): 
   const create = planCreateComponent(scene, index, ids);
   out['create-component'] = create !== undefined && !('error' in create);
   out.detach = planDetach(index, ids) !== undefined;
+  out['tidy-up'] = planTidyUp(index, ids) !== undefined;
+  // Show/Hide, Lock, Flip: semua node anak (board tidak punya status ini).
+  const states = any && members.every((m) => m.type !== 'board');
+  for (const a of LAYER_STATE_ACTIONS) out[a] = states;
   return out;
 }
 
@@ -510,6 +631,8 @@ export type ShortcutIntent =
   | { action: EditAction }
   | { selectAll: true }
   | { selectInverse: true }
+  | { selectSimilar: true }
+  | { newSection: true }
   | { enter: true }
   | { parent: true }
   | { sibling: 1 | -1 }
@@ -540,15 +663,25 @@ export type ShortcutIntent =
  * Ctrl/⌘+Alt+L/R rata teks, Alt+panah resize 1px (Shift 10px),
  * Ctrl/⌘+B/I/U dan <>/, untuk gaya teks, panah (Shift = 10px) nudge. `code` dipakai untuk Alt/&lt;&gt; (aman macOS).
  */
-export function shortcutAction(e: ShortcutKey): ShortcutIntent | undefined {
+const IS_MAC = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform);
+
+export function shortcutAction(e: ShortcutKey, { mac = IS_MAC }: { mac?: boolean } = {}): ShortcutIntent | undefined {
   const mod = e.ctrlKey || e.metaKey;
   const k = e.key.toLowerCase();
   // Ctrl/⌘+Alt(+Shift): komponen (K/B, Shift+K = ke master), frame selection (G), fit content (Shift+R), putar (panah).
   if (mod && e.altKey) {
     if (e.code === 'ArrowUp' || e.code === 'ArrowDown') return { rotate: (e.code === 'ArrowUp' ? 1 : -1) * (e.shiftKey ? 15 : 1) };
+    // Paritas Figma (macOS): Ctrl+Alt+H/V = distribusi jarak (alias Alt+Shift+H/V); Ctrl/⌘+Alt+] / [ = paling depan/belakang.
+    // Hanya macOS: di Windows Ctrl+Alt+V adalah paste properties.
+    if (mac && e.ctrlKey && !e.metaKey && !e.shiftKey && DISTRIBUTE_CODES[e.code]) return { action: DISTRIBUTE_CODES[e.code]! };
+    if (!e.shiftKey && (e.code === 'BracketRight' || e.code === 'BracketLeft')) return { action: e.code === 'BracketRight' ? 'front' : 'back' };
     if (e.shiftKey) return e.code === 'KeyK' ? { gotoMain: true } : e.code === 'KeyR' ? { action: 'fit-content' } : undefined;
     if (e.code === 'Comma' || e.code === 'Period') return { textStyle: `weight${e.code === 'Comma' ? '-' : '+'}` };
     if (e.key === 'Enter') return undefined;
+    // ⌃⌥T (Figma Tidy up; Windows Ctrl+Alt+T).
+    if (e.code === 'KeyT' && e.ctrlKey && !e.metaKey) return { action: 'tidy-up' };
+    // ⌥⌘A / Ctrl+Alt+A (Figma "Select matching layers").
+    if (e.code === 'KeyA') return { selectSimilar: true };
     return e.code === 'KeyK'
       ? { action: 'create-component' }
       : e.code === 'KeyB'
@@ -576,6 +709,8 @@ export function shortcutAction(e: ShortcutKey): ShortcutIntent | undefined {
       // Ctrl/⌘+Shift+V paste over selection, Ctrl/⌘+Shift+R paste to replace (paritas Figma).
       if (e.code === 'KeyV') return { pasteOver: true };
       if (e.code === 'KeyR') return { pasteReplace: true };
+      if (e.code === 'KeyH') return { action: 'hide' };
+      if (e.code === 'KeyL') return { action: 'lock' };
       if (e.code === 'Comma' || e.code === 'Period') return { textStyle: `size${e.code === 'Comma' ? '-' : '+'}` };
       return undefined;
     }
@@ -603,6 +738,10 @@ export function shortcutAction(e: ShortcutKey): ShortcutIntent | undefined {
     if (e.key === 'Tab') return { sibling: -1 };
     if (e.code === 'KeyX') return { swapFill: true };
     if (e.code === 'KeyA') return { action: 'auto-layout' };
+    if (e.code === 'KeyH') return { action: 'flip-h' };
+    // ⇧S (Figma Section): board terpilih dimasukkan ke section baru.
+    if (e.code === 'KeyS') return { newSection: true };
+    if (e.code === 'KeyV') return { action: 'flip-v' };
     if (e.key === 'Enter') return { parent: true };
     const big = ARROWS[e.key];
     if (big) return { nudge: [big[0] * 10, big[1] * 10] };
@@ -620,7 +759,7 @@ export function shortcutAction(e: ShortcutKey): ShortcutIntent | undefined {
 }
 
 /** Kunci tampilan (tetap berlaku saat dokumen read-only): tab panel, komentar/kursor, outline, shortcuts, present, siklus fokus. */
-export type ViewKey = 'tab' | 'toggle-proto' | 'present' | 'comments' | 'cursors' | 'outline' | 'shortcuts' | 'focus-cycle';
+export type ViewKey = 'tab' | 'toggle-proto' | 'present' | 'comments' | 'cursors' | 'outline' | 'shortcuts' | 'focus-cycle' | 'quick-actions';
 
 /**
  * Shortcut level tampilan (spec-canvas-shortcuts): Shift+E tab Design↔Prototype, Alt+Digit1..4 tab panel ke-N,
@@ -634,6 +773,8 @@ export function viewShortcut(e: ShortcutKey): { view: ViewKey; tab?: number } | 
   if (mod && e.altKey && (e.key === '\\' || e.code === 'Backslash')) return { view: 'cursors' };
   if (mod && e.shiftKey && !e.altKey && e.code === 'KeyO') return { view: 'outline' };
   if (mod && e.shiftKey && !e.altKey && (e.key === '?' || e.code === 'Slash')) return { view: 'shortcuts' };
+  // ⌘/ / Ctrl+/ (Figma Quick actions).
+  if (mod && !e.shiftKey && !e.altKey && (e.key === '/' || e.code === 'Slash')) return { view: 'quick-actions' };
   if (e.shiftKey && !mod && !e.altKey) {
     if (e.code === 'KeyE') return { view: 'toggle-proto' };
     if (e.code === 'KeyC') return { view: 'comments' };
@@ -657,6 +798,34 @@ export function viewShortcut(e: ShortcutKey): { view: ViewKey; tab?: number } | 
 export function selectInverseIds(scene: readonly GeoNode[], ids: readonly string[]): string[] {
   const sel = new Set(ids);
   return selectAllIds(scene, ids).filter((id) => !sel.has(id));
+}
+
+/** Nama section baru yang belum dipakai: "Section", lalu "Section 2", "Section 3", … */
+export function nextSectionName(existing: Iterable<string | undefined>): string {
+  const used = new Set([...existing].filter((x): x is string => typeof x === 'string'));
+  if (!used.has('Section')) return 'Section';
+  let i = 2;
+  while (used.has(`Section ${i}`)) i++;
+  return `Section ${i}`;
+}
+
+/**
+ * ⌥⌘A (Figma "Select matching layers"): semua node di halaman yang tanda tangannya (`sig`: tipe + gaya utama, dari
+ * dokumen) sama dengan salah satu node terpilih. Isi instance (alamat komposit) dan layer tersembunyi/terkunci
+ * dilewati; board hanya ikut bila sumbernya board.
+ */
+export function selectSimilarIds(scene: readonly GeoNode[], ids: readonly string[], sig: (id: string) => string | undefined): string[] {
+  const want = new Set(ids.map(sig).filter((x): x is string => x !== undefined));
+  if (!want.size) return [...ids];
+  const out: string[] = [];
+  const walk = (n: GeoNode) => {
+    if (isUnpickable(n) || n.id.includes('/')) return;
+    const k = sig(n.id);
+    if (k !== undefined && want.has(k)) out.push(n.id);
+    if (n.component !== 'instance') n.children.forEach(walk);
+  };
+  scene.forEach(walk);
+  return out;
 }
 
 /** Enter (Figma): satu kontainer terpilih (frame/board/instance dengan anak) → anak pertama; selain itu undefined. */
@@ -785,7 +954,10 @@ export function selectAllIds(scene: readonly GeoNode[], ids: readonly string[]):
 /** Commit edit teks inline: isi sama atau kosong → tanpa op (batal). */
 export function textEditPlan(id: string, name: string, before: string, after: string): EditPlan | undefined {
   if (after === before || after.trim() === '') return undefined;
-  return { ops: [{ op: 'update', id, patch: { content: after } }], label: label(`Edit text ${name}`) };
+  // Paritas Figma: nama layer teks mengikuti isinya selama belum di-rename manual.
+  const renamed = isAutoTextName(name, before) ? textLayerName(after) : name;
+  const patch = renamed && renamed !== name ? { content: after, name: renamed } : { content: after };
+  return { ops: [{ op: 'update', id, patch }], label: label(`Edit text ${name}`) };
 }
 
 /** Normalisasi `innerText` elemen contentEditable: CRLF → LF, satu `\n` penutup sisa `<br>` dibuang. */

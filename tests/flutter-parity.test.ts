@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { parseDocument } from '../packages/core/src/index.ts';
 import { IconCatalog } from '../packages/icons/src/index.ts';
-import { expandInstances, resolveDocument, type IconGlyph, type LakarDocument } from '../packages/schema/src/index.ts';
+import { expandInstances, resolveDocument, type BoardNode, type IconGlyph, type LakarDocument } from '../packages/schema/src/index.ts';
 import { generateCode, iconRefs } from '../packages/codegen/src/index.ts';
 import { addAsset, browserInstalled, comparePngs, currentPage, INTER_FILES, interFaces, OUT_DIR, render, start, stop } from '../packages/render/test/harness.ts';
 import { DOC_CORPUS_ASSETS_DIR, loadDocCorpus } from './support/doc-corpus.ts';
@@ -67,8 +67,12 @@ function glyphsFor(doc: LakarDocument, nodeId: string): IconGlyph[] {
   return catalog.glyphs([...refs.values()]);
 }
 
+// Semua akar halaman: board dan node bebas v20. Harness Flutter memberi ruang layout lapang untuk akar hug;
+// PNG tetap diambil dari RepaintBoundary widget sehingga ukurannya intrinsik seperti screenshot elemen Chromium.
 const cases: Case[] = docs.flatMap(({ label, doc }) =>
-  doc.pages.flatMap((p) => p.children).map((b) => ({ id: '', label: `${label} ${b.name} (${b.id})`, doc, boardId: b.id, icons: glyphsFor(doc, b.id) })),
+  doc.pages
+    .flatMap((p) => p.children)
+    .map((b) => ({ id: '', label: `${label} ${b.name} (${b.id})`, doc, boardId: b.id, icons: glyphsFor(doc, b.id) })),
 );
 cases.forEach((c, i) => (c.id = `c${String(i + 1).padStart(3, '0')}`));
 
@@ -106,11 +110,13 @@ function writeProject(): void {
     }
     const main = out.files[0]!;
     const cls = /^class (\w+) extends StatelessWidget/m.exec(main.contents)![1]!;
-    const board = c.doc.pages.flatMap((p) => p.children).find((b) => b.id === c.boardId)!;
+    const board = c.doc.pages.flatMap((p) => p.children).find((b) => b.id === c.boardId)! as BoardNode;
     const assets = [...new Set([...main.contents.matchAll(/AssetImage\('([^']+)'\)/g)].map((m) => m[1]!))];
     imports.push(`import 'cases/${c.id}/${main.path}' as ${c.id};`);
+    const width = typeof (board as { width?: unknown }).width === 'number' ? String((board as { width: number }).width) : 'null';
+    const height = typeof board.height === 'number' ? String(board.height) : 'null';
     entries.push(
-      `  ParityCase(${dartStr(c.id)}, ${board.width}, ${typeof board.height === 'number' ? board.height : 'null'}, <String>[${assets.map(dartStr).join(', ')}], () => const ${c.id}.${cls}()),`,
+      `  ParityCase(${dartStr(c.id)}, ${width}, ${height}, <String>[${assets.map(dartStr).join(', ')}], () => const ${c.id}.${cls}()),`,
     );
   }
   const registry = [
@@ -122,7 +128,7 @@ function writeProject(): void {
     'class ParityCase {',
     '  const ParityCase(this.name, this.width, this.height, this.assets, this.build);',
     '  final String name;',
-    '  final double width;',
+    '  final double? width;',
     '  final double? height;',
     '  final List<String> assets;',
     '  final Widget Function() build;',

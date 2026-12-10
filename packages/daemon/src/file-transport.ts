@@ -9,7 +9,8 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { basename, dirname, resolve } from 'node:path';
-import { touchedBoards } from '@lakar/check';
+import { touchedRoots } from '@lakar/check';
+import { rootIconRefs } from './free-nodes.js';
 import { DocumentLocks, IdAllocator, applyOps, migrateDocument, parseDocument, transact } from '@lakar/core';
 import { DEFAULT_MEMORY_BYTES, DEFAULT_TIMEOUT_MS, photoRefsInCode, runSnippet } from '@lakar/exec';
 import { dtcgTokensJson, generateCode, parseDtcgTokens } from '@lakar/codegen';
@@ -18,7 +19,7 @@ import { FontRegistry } from './fonts.js';
 import { writeFlutterBundle } from './flutter-bundle.js';
 import { writeAsset } from './assets.js';
 import type { IconCatalogPort } from '@lakar/ports';
-import { iconRefs, parseCssVariables } from '@lakar/render';
+import { parseCssVariables } from '@lakar/render';
 import {
   ANIMATION_PRESETS,
   LAKAR_VERSION,
@@ -27,13 +28,15 @@ import {
   SCHEMA_VERSION,
   SLUG_PATTERN,
   errorMessage,
-  findBoard,
+  findRoot,
   resolveDocument,
   type ApiResult,
   type HistoryEntry,
   type IconGlyph,
   type LakarDocument,
+  pageBoards,
 } from '@lakar/schema';
+import { freeNodesField } from './free-nodes.js';
 import { RETIRED_SKILLS, SKILL_NAMES, SKILLS_DIR, listSkills, readSkill } from '@lakar/skills';
 import { z } from 'zod';
 import { CLUSTERS_HINT, ClustersBody, SCOPE_HINT, ScopeBody, analyzeClusters, analyzeColors, analyzeTypography, requireBoard } from './analyze.js';
@@ -88,7 +91,7 @@ const CSS_VARIABLES = { parse: parseCssVariables };
 const DTCG = { parse: parseDtcgTokens };
 
 /** Target respons tulis: sama dengan `targetOf` di server.ts (slug = nama). */
-const targetOf = (slug: string, doc: LakarDocument) => ({ slug, name: slug, boardIds: doc.pages.flatMap((p) => p.children.map((b) => b.id)) });
+const targetOf = (slug: string, doc: LakarDocument) => ({ slug, name: slug, boardIds: doc.pages.flatMap((p) => p.children.filter((b) => b.type === 'board').map((b) => b.id)) });
 
 /** Hint seragam untuk fitur yang hanya ada di lakard (render, jaringan, seleksi viewer). */
 const NEED_DAEMON_HINT = 'tool ini butuh lakard (render/jaringan/viewer); jalankan `lakard` lalu pakai MCP tanpa --file';
@@ -435,7 +438,7 @@ export class FileTransport {
     const stored = await this.#doc();
     const resolved = resolveDocument(stored);
     const boards = resolved.pages.flatMap((p) =>
-      p.children.map((b) => ({
+      pageBoards(p).map((b) => ({
         id: b.id,
         name: b.name,
         page: p.name,
@@ -451,7 +454,7 @@ export class FileTransport {
         childCount: b.children.length,
       })),
     );
-    return { docId: stored.id, slug, rev: stored.rev, boards };
+    return { docId: stored.id, slug, rev: stored.rev, boards, ...freeNodesField(resolved) };
   }
 
   /** inspect: properti tersimpan + anak sampai depth — tanpa `bounds` (butuh render). */
@@ -460,8 +463,8 @@ export class FileTransport {
     const body = this.#parse(InspectBody, rawBody, `kirim {id, depth?} (depth 0–6, default ${INSPECT_DEPTH_DEFAULT})`);
     const stored = await this.#doc();
     const hit = locateNode(stored, body.id);
-    // Paritas daemon: node ada tapi board pemiliknya gagal resolve → NOT_FOUND yang sama.
-    if (!hit || !findBoard(resolveDocument(stored), hit.board.id)) {
+    // Paritas daemon: akar halaman pemiliknya harus ada (board atau node bebas v20); selain itu → NOT_FOUND yang sama.
+    if (!hit || !findRoot(resolveDocument(stored), hit.board.id)) {
       throw notFound(`node ${body.id} tidak ada di dokumen ${slug}`, 'pakai ID dari created[] execute atau list_boards');
     }
     // Bounds butuh render — mode file mengirim pohon apa adanya (tanpa `bounds`).
@@ -737,9 +740,9 @@ export class FileTransport {
       // Gerbang pra-commit tanpa render: ikon di board tersentuh harus dikenal katalog (sama dengan daemon).
       const before = resolveDocument(doc);
       const after = resolveDocument(committed.doc);
-      const touched = touchedBoards(before, after);
+      const touched = touchedRoots(before, after);
       try {
-        for (const id of touched) for (const r of iconRefs(findBoard(after, id)!)) this.#iconCatalog().canonical(r.lib, r.icon);
+        for (const id of touched) for (const r of rootIconRefs(after, id)) this.#iconCatalog().canonical(r.lib, r.icon);
       } catch (e) {
         if (e instanceof LakarError) {
           throw failWith(new LakarError(e.code, e.message, { hint: [e.hint, NOT_COMMITTED].filter(Boolean).join('; '), retryable: e.retryable }), doc.rev);
@@ -802,7 +805,7 @@ export class FileTransport {
         rev: committed.doc.rev,
         created: committed.created,
         ...parts,
-        boards: touchedBoards(resolveDocument(doc), resolveDocument(committed.doc)),
+        boards: touchedRoots(resolveDocument(doc), resolveDocument(committed.doc)),
         report: prepared.imported.report,
         target: targetOf(slug, committed.doc),
       };
@@ -958,8 +961,8 @@ export class FileTransport {
           if (committed.entry === null) throw new Error(`${dir}: op langkah tidak berefek`);
           const before = resolveDocument(doc);
           const after = resolveDocument(committed.doc);
-          const touched = touchedBoards(before, after);
-          for (const id of touched) for (const r of iconRefs(findBoard(after, id)!)) this.#iconCatalog().canonical(r.lib, r.icon);
+          const touched = touchedRoots(before, after);
+          for (const id of touched) for (const r of rootIconRefs(after, id)) this.#iconCatalog().canonical(r.lib, r.icon);
           await this.#write(slug, committed.doc, { ...committed.entry, ...this.#author() });
           this.#cached = committed.doc;
           stack.pop();

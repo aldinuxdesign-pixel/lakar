@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createDocument } from '@lakar/core';
-import { SCHEMA_VERSION, type HistoryEntry, type LakarDocument } from '@lakar/schema';
+import { SCHEMA_VERSION, type BoardNode, type HistoryEntry, type LakarDocument } from '@lakar/schema';
 import { DocStore, SNAPSHOT_MAX_BYTES } from './store.js';
 
 const STORE_DIST = fileURLToPath(new URL('../dist/store.js', import.meta.url));
@@ -166,7 +166,7 @@ describe('DocStore', () => {
 
       const doc = await store.read('d');
       expect(doc, `ronde ${round}`).toBeDefined();
-      expect(doc!.pages[0]!.children[0]!.children).toHaveLength(7000);
+      expect((doc!.pages[0]!.children[0] as BoardNode).children).toHaveLength(7000);
       expect(doc!.rev).toBeGreaterThan(lastRev);
       lastRev = doc!.rev;
       const text = await readFile(store.historyPath('d'), 'utf8');

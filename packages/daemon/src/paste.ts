@@ -7,7 +7,7 @@
 // + satu entri riwayat. SVG/HTML mentah tidak pernah disimpan. HTML dirender di halaman Chromium terisolasi
 // (`paste/html-page.ts`, lewat port `HtmlSnapshotter`) sebelum kunci dokumen diambil. Tanpa render/check board.
 import type { FastifyInstance } from 'fastify';
-import { touchedBoards } from '@lakar/check';
+import { touchedRoots } from '@lakar/check';
 import { IdAllocator, applyOps, remapIdsDeep, transact, type DocumentLocks } from '@lakar/core';
 import { LakarError, OPS_MAX, SESSION_HEADER, SLUG_PATTERN, resolveDocument, type AnyNode, type DocOp, type LakarDocument } from '@lakar/schema';
 import { z } from 'zod';
@@ -101,6 +101,21 @@ type ParentLike = { id: string; type: string; layout?: unknown; width?: unknown;
  * parent berukuran angka, selain itu 0,0); di parent flow tanpa x/y.
  */
 function placeRoot(root: Record<string, unknown>, parent: ParentLike, at: { x?: number; y?: number; center?: boolean }, size?: { width: number; height: number }): void {
+  if (parent.type === 'page') {
+    // Halaman (v20): akar jadi node bebas di koordinat halaman — titik paste (center = pusat konten), atau posisi
+    // asal salinan (paste di tempat, Figma), atau 0,0.
+    const own = (v: unknown, s?: number) => (typeof v === 'number' ? v : s);
+    const placeAt = (a: number | undefined, keep: unknown, w: number | undefined) => (a !== undefined ? Math.round(at.center && w !== undefined ? a - w / 2 : a) : typeof keep === 'number' && Number.isFinite(keep) ? keep : 0);
+    root.position = 'absolute';
+    root.x = placeAt(at.x, root.x, own(root.width, size?.width));
+    root.y = placeAt(at.y, root.y, own(root.height, size?.height));
+    delete root.constraints;
+    // Node bebas tidak boleh ber-ukuran fill (tidak ada parent). Ukuran terukur import dipakai bila ada;
+    // selain itu fill menjadi hug supaya paste internal tetap valid (bukan gagal schema).
+    if (root.width === 'fill') root.width = size?.width ?? 'hug';
+    if (root.height === 'fill') root.height = size?.height ?? 'hug';
+    return;
+  }
   const absolute = parent.type === 'board' || (parent.type === 'frame' && (parent.layout ?? 'none') === 'none');
   if (absolute) {
     const center = (size: unknown, own: unknown) => (typeof size === 'number' && typeof own === 'number' ? Math.round((size - own) / 2) : 0);
@@ -129,9 +144,17 @@ function placeRoot(root: Record<string, unknown>, parent: ParentLike, at: { x?: 
  * tidak pernah masuk ke board/frame tujuan: menjadi sibling di halaman (`boardPasteOps`, spec-board-drop-sibling).
  */
 export function lakarPasteOps(node: ImportedNode, parent: ParentLike, doc: LakarDocument, at: { x?: number; y?: number; center?: boolean } = {}): { ops: DocOp[]; rootId: string } {
+  // Board ke halaman: `boardSlot` memakai halaman sebagai jangkar (titik paste dalam koordinat halaman).
   if (hasBoardRoots(node)) return boardPasteOps(node, parent.id, doc, at);
   const placed: Record<string, unknown> = { ...node };
+  const keep = { x: placed.x, y: placed.y };
   placeRoot(placed, parent, at);
+  // Paste di tempat (Figma): tanpa titik paste, salinan absolut yang muat di parent tetap di posisi asalnya.
+  const fits = (k: unknown, size: unknown, ps: unknown) => fin(k) && k >= 0 && (!fin(ps) || !fin(size) || k + size <= ps);
+  if (parent.type !== 'page' && at.x === undefined && at.y === undefined && placed.position === 'absolute' && fits(keep.x, node.width, parent.width) && fits(keep.y, node.height, parent.height)) {
+    placed.x = keep.x;
+    placed.y = keep.y;
+  }
   const root = remapPasted(placed, doc);
   return { ops: [{ op: 'insert', parentId: parent.id, node: root }], rootId: root.id };
 }
@@ -173,7 +196,8 @@ function hasBoardRoots(node: ImportedNode): boolean {
 function boardSlot(doc: LakarDocument, parentId: string): { pageId: string; index: number; board?: AnyNode & { type: 'board' }; origin: { x: number; y: number } } | undefined {
   // Halaman sebagai parent berarti titik paste sudah dalam koordinat halaman (origin 0,0).
   const direct = doc.pages.find((p) => p.id === parentId);
-  if (direct) return { pageId: direct.id, index: direct.children.length - 1, board: direct.children.at(-1) as (AnyNode & { type: 'board' }) | undefined, origin: { x: 0, y: 0 } };
+  // Jangkar = board terakhir halaman; node bebas (v20) bukan board, jadi dilewati.
+  if (direct) return { pageId: direct.id, index: direct.children.length - 1, board: [...direct.children].reverse().find((c): c is AnyNode & { type: 'board' } => c.type === 'board'), origin: { x: 0, y: 0 } };
   type Tree = { id: string; x?: unknown; y?: unknown; children?: Tree[] };
   const chain = (n: Tree): Tree[] | undefined => {
     if (n.id === parentId) return [n];
@@ -188,8 +212,9 @@ function boardSlot(doc: LakarDocument, parentId: string): { pageId: string; inde
       const b = p.children[i]!;
       const path = chain(b as unknown as Tree);
       if (!path) continue;
-      let x = b.x;
-      let y = b.y;
+      // Node bebas (v20) diperlakukan seperti board leluhur: koordinat halaman sendiri.
+      let x = fin(b.x) ? b.x : 0;
+      let y = fin(b.y) ? b.y : 0;
       for (const n of path.slice(1)) {
         if (fin(n.x)) x += n.x;
         if (fin(n.y)) y += n.y;
@@ -220,13 +245,14 @@ function boardPasteOps(node: ImportedNode, parentId: string, doc: LakarDocument,
     y = slot.origin.y + (at.y ?? 0) - (at.center ? h / 2 : 0);
   } else {
     const page = doc.pages.find((p) => p.id === slot.pageId)!;
-    x = slot.board ? slot.board.x + slot.board.width + BOARD_PASTE_GAP : 0;
+    x = slot.board ? slot.board.x + (fin(slot.board.width) ? slot.board.width : 0) + BOARD_PASTE_GAP : 0;
     y = slot.board?.y ?? 0;
     // Tinggi hug tidak diketahui: dianggap menumpuk secara vertikal (lebih aman daripada menindih).
     const overlaps = (b: { x: number; y: number; width: number; height: unknown }) =>
       x < b.x + b.width && b.x < x + Math.max(w, 1) && (!fin(b.height) || h === 0 || (y < b.y + b.height && b.y < y + h));
-    for (let k = 0; k <= page.children.length; k++) {
-      const hit = page.children.find(overlaps);
+    const boards = page.children.filter((c): c is AnyNode & { type: 'board' } => c.type === 'board');
+    for (let k = 0; k <= boards.length; k++) {
+      const hit = boards.find(overlaps);
       if (!hit) break;
       x = hit.x + hit.width + BOARD_PASTE_GAP;
     }
@@ -315,6 +341,8 @@ function pasteParent(doc: LakarDocument | undefined, slug: string, parentId: str
   if (parentId.includes('/')) {
     throw new LakarError('SCHEMA_INVALID', `paste: parent ${parentId} adalah isi instance`, { hint: 'paste ke board atau frame biasa (bukan instance/isi instance)' });
   }
+  // ID halaman (v20): paste menjadi node bebas di kanvas halaman itu, di luar board mana pun (paritas Figma).
+  if (doc.pages.some((p) => p.id === parentId)) return { id: parentId, type: 'page' };
   const hit = locateNode(doc, parentId);
   if (!hit) throw new LakarError('NOT_FOUND', `paste: node ${parentId} tidak ada di dokumen ${slug}`, { hint: 'pakai ID board/frame/halaman dari list_boards/list_pages atau seleksi' });
   const parent = hit.node as unknown as ParentLike;
@@ -494,14 +522,16 @@ function shellSize(node: ImportedNode, importedSize?: { width: number; height: n
 /** Posisi otomatis board baru: kanan board terakhir, digeser sampai tidak menumpuk; halaman kosong mulai di 0,0. */
 function shellAutoPosition(doc: LakarDocument, pageId: string, width: number, height: number): { x: number; y: number } {
   const page = doc.pages.find((p) => p.id === pageId)!;
-  const last = page.children.at(-1);
+  // Hanya board yang dihitung: node bebas (v20) tidak menggeser board baru.
+  const boards = page.children.filter((c): c is AnyNode & { type: 'board' } => c.type === 'board');
+  const last = boards.at(-1);
   if (!last) return { x: 0, y: 0 };
   let x = last.x + last.width + BOARD_PASTE_GAP;
   const y = last.y;
   const overlaps = (b: { x: number; y: number; width: number; height: unknown }) =>
     x < b.x + b.width && b.x < x + width && (!fin(b.height) || (y < b.y + b.height && b.y < y + height));
-  for (let k = 0; k <= page.children.length; k++) {
-    const hit = page.children.find(overlaps);
+  for (let k = 0; k <= boards.length; k++) {
+    const hit = boards.find(overlaps);
     if (!hit) break;
     x = hit.x + hit.width + BOARD_PASTE_GAP;
   }
@@ -620,24 +650,6 @@ function imagePagePasteOps(imported: Imported, parent: ParentLike, doc: LakarDoc
   }));
 }
 
-/** Semua node tanpa id mendapat kunci sementara unik sebelum `remapIdsDeep` (khusus pembungkus multi-akar). */
-function ensureTemporaryIds(node: Record<string, unknown>, prefix: string): void {
-  if (typeof node.id !== 'string') node.id = prefix;
-  (node.children as Record<string, unknown>[] | undefined)?.forEach((c, i) => ensureTemporaryIds(c, `${prefix}-${i}`));
-}
-
-/** Paste clipboard internal non-board ke halaman: board pembungkus dan isinya di-remap dalam satu `insert`. */
-function lakarShellPasteOps(body: PasteBody, imported: Imported, parent: ParentLike, doc: LakarDocument, at: PasteAt): { ops: DocOp[]; rootId: string } {
-  const board = shellBoardInput(body, imported, doc, parent.id, at);
-  const content: Record<string, unknown> = structuredClone(imported.node) as Record<string, unknown>;
-  placeShellRoot(content);
-  ensureTemporaryIds(content, 'paste-wrapper');
-  const shell: Record<string, unknown> = { ...board, children: [content] };
-  const root = remapPasted(shell, doc);
-  return { ops: [{ op: 'insert', parentId: parent.id, node: root }], rootId: root.id };
-}
-
-
 function imagePasteOps(nodes: readonly ImportedNode[], parent: ParentLike, at: { x?: number; y?: number; center?: boolean }, size: { width: number; height: number }): DocOp[] {
   const absolute = parent.type === 'board' || (parent.type === 'frame' && (parent.layout ?? 'none') === 'none');
   return nodes.map((node, i) => {
@@ -668,7 +680,8 @@ function buildPasteOps(body: PasteBody, imported: Imported, parent: ParentLike, 
   if (parent.type === 'page' && imported.multiRoot) normalizeMultiRootChildren(imported.node);
   if (body.kind === 'lakar') {
     const deps = keyframePasteOps(imported.node, imported.keyframes, doc);
-    const pasted = parent.type === 'page' && !hasBoardRoots(imported.node) ? lakarShellPasteOps(body, imported, parent, doc, at) : lakarPasteOps(imported.node, parent, doc, at);
+    // Layer non-board ke halaman menjadi node bebas (v20, paritas Figma) lewat `lakarPasteOps`, bukan board pembungkus.
+    const pasted = lakarPasteOps(imported.node, parent, doc, at);
     return { ops: [...deps, ...pasted.ops], rootId: pasted.rootId };
   }
   if (parent.type === 'page') {
@@ -696,7 +709,7 @@ async function commitPaste(opts: PasteRoutesOptions, slug: string, body: PasteBo
       for (const a of imported.assets) await writeAsset(opts.dataDir, a.bytes);
     }
     const r = await room.client.commitOps(ops, description);
-    const boards = touchedBoards(resolveDocument(current!), resolveDocument(r.doc));
+    const boards = touchedRoots(resolveDocument(current!), resolveDocument(r.doc));
     const refs = rootId ? { ...r.refs, [ROOT_REF]: rootId } : r.refs;
     return { doc: r.doc, created: r.created, inverse: r.inverse, refs, nodeId: refs[ROOT_REF]!, boards, report: imported.report };
   }
@@ -711,7 +724,7 @@ async function commitPaste(opts: PasteRoutesOptions, slug: string, body: PasteBo
     }
     const committed = await transact(current!, { sessionId: actor.sessionId, description }, (tx) => applyOps(tx, ops));
     const entry = committed.entry!;
-    const boards = touchedBoards(resolveDocument(current!), resolveDocument(committed.doc));
+    const boards = touchedRoots(resolveDocument(current!), resolveDocument(committed.doc));
     await opts.store.commit(slug, committed.doc, { ...entry, ...authorOf(actor) });
     opts.docs.set(slug, committed.doc);
     // Hook tulis agen tunggal (undo + dasar visual_diff), spec-agent-visual-diff X1.
@@ -756,7 +769,7 @@ export function registerPasteRoutes(app: FastifyInstance, opts: PasteRoutesOptio
         boards: r.boards,
         report: r.report,
         // Target tulis (spec-agent-open-doc), sama dengan execute.
-        target: { slug, name: slug, boardIds: r.doc.pages.flatMap((p) => p.children.map((b) => b.id)) },
+        target: { slug, name: slug, boardIds: r.doc.pages.flatMap((p) => p.children.filter((b) => b.type === 'board').map((b) => b.id)) },
       },
     });
   });

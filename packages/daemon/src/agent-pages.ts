@@ -54,7 +54,12 @@ export const TreeBody = z
 export const TREE_BODY_HINT = `kirim {page?, depth?, format?, maxNodes?} (page = nama/id halaman; depth 0–${INSPECT_DEPTH_MAX}, default ${INSPECT_DEPTH_DEFAULT}; format json (default) atau outline (teks indentasi hemat token); maxNodes 1–${TREE_MAXNODES_MAX}, default ${TREE_MAXNODES_DEFAULT})`;
 
 /** Ringkasan satu halaman untuk respons list/switch/tree. */
-export const pageSummary = <P extends { id: string; name: string; children: readonly unknown[] }>(p: P, index: number) => ({ id: p.id, name: p.name, index, boards: p.children.length });
+export const pageSummary = <P extends { id: string; name: string; children: readonly { type?: unknown }[] }>(p: P, index: number) => {
+  // `boards` = jumlah board saja; node bebas (v20) dihitung terpisah dan hanya muncul bila ada (aditif).
+  const boards = p.children.filter((c) => c.type === 'board').length;
+  const free = p.children.length - boards;
+  return { id: p.id, name: p.name, index, boards, ...(free ? { freeNodes: free } : {}) };
+};
 
 /**
  * Halaman dari nama ATAU id (open-pencil `switch_page` menerima keduanya). Id dicek dulu; nama tidak
@@ -247,7 +252,7 @@ export function buildPageTree(opts: {
   const nodeCount = page.children.reduce((a, b) => a + countTreeNodes(b), 0);
   const result: PageTreeResult = {
     children,
-    stats: { boardCount: page.children.length, nodeCount, returnedNodeCount: returned, depth, maxNodes },
+    stats: { boardCount: page.children.filter((b) => b.type === 'board').length, nodeCount, returnedNodeCount: returned, depth, maxNodes },
     truncated: reasons.size > 0,
     truncatedReasons: (['depth', 'maxNodes'] as const).filter((r) => reasons.has(r)),
   };

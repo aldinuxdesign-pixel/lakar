@@ -14,7 +14,10 @@ import {
   jsonSchemas,
   resolveDocument,
   zodToLakarError,
+  type BoardNode,
+  type ExpandedBoardNode,
   type LakarDocument as Doc,
+  type ResolvedBoardNode,
 } from './index.js';
 
 type Raw = Record<string, unknown>;
@@ -119,14 +122,14 @@ describe('ekspansi breakpoint: virtual id dan cascade', () => {
   it('tanpa override, breakpoint menggambar isi base dengan id berprefiks dan mewarisi fills root', () => {
     const baseBoard = board(BASE, 1440, [hero()], { fills: [{ type: 'solid', color: '#EEEEEE' }] });
     const out = expand(docOf([baseBoard, bp(TABLET, 768)]));
-    const tablet = out.pages[0]!.children[1]!;
+    const tablet = out.pages[0]!.children[1]! as ExpandedBoardNode;
     expect(tablet.children).toHaveLength(1);
     expect(tablet.children[0]!.id).toBe(`${TABLET}/Hero0001`);
     expect(tablet.children[0]!).not.toHaveProperty('component');
     expect(tablet.fills).toEqual(baseBoard.fills);
     expect(((tablet.children[0] as Raw).children as Raw[])[0]!.id).toBe(`${TABLET}/Title001`);
     // Dokumen tersimpan tetap kosong; ekspansi tidak memutasi input.
-    expect((parse(docOf([baseBoard, bp(TABLET, 768)])).pages[0]!.children[1]!.children as unknown[]).length).toBe(0);
+    expect(((parse(docOf([baseBoard, bp(TABLET, 768)])).pages[0]!.children[1] as BoardNode).children as unknown[]).length).toBe(0);
   });
 
   it('tablet override layout, phone override size: phone mewarisi layout tablet plus size sendiri', () => {
@@ -191,7 +194,7 @@ describe('ekspansi breakpoint: virtual id dan cascade', () => {
     );
     const doc = parse(raw);
     const resolved = resolveDocument(doc);
-    const phone = resolved.pages[0]!.children[1]!;
+    const phone = resolved.pages[0]!.children[1]! as ResolvedBoardNode;
     expect(phone.fills).toEqual([{ type: 'solid', color: '#FFFFFF' }]);
     expect(at(resolved as never, PHONE, `${PHONE}/Title001`)!.size).toBe(28);
     const hit = expandedDocumentNodeAt(doc, `${PHONE}/Title001`)!;

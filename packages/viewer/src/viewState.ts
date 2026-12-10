@@ -14,7 +14,7 @@ export type ViewState = {
 
 const states = new Map<string, ViewState>();
 
-const fresh = (): ViewState => ({ pageIndex: 0, selectedId: undefined, panel: 'activity', cameras: new Map() });
+const fresh = (): ViewState => ({ pageIndex: 0, selectedId: undefined, panel: 'design', cameras: new Map() });
 
 export const getViewState = (slug: string): ViewState | undefined => states.get(slug);
 

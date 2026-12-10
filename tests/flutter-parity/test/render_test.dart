@@ -33,7 +33,7 @@ void main() {
       debugDisableShadows = false;
       addTearDown(() => debugDisableShadows = true);
       tester.view.devicePixelRatio = 1;
-      tester.view.physicalSize = Size(c.width, c.height ?? 4000);
+      tester.view.physicalSize = Size(c.width ?? 1440, c.height ?? 4000);
       addTearDown(tester.view.reset);
       final key = GlobalKey();
       await tester.pumpWidget(

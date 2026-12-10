@@ -43,7 +43,10 @@ import { NODE_ADDRESS_PATTERN } from './selection.js';
 // dokumen v17 dimigrasi identitas (`@lakar/core` MIGRATIONS[17]).
 // v19 (spec-breakpoints) menambah `breakpoint` opsional pada board: varian responsif overrides-only yang
 // menggambar live base board pada lebar sendiri; dokumen v18 dimigrasi identitas (`@lakar/core` MIGRATIONS[18]).
-export const SCHEMA_VERSION = 19 as const;
+// v20 (spec-free-canvas-nodes, paritas Figma) mengizinkan node non-board langsung di halaman ("node bebas"): wajib
+// `position:'absolute'` dengan x/y koordinat halaman, tanpa ukuran `fill` dan tanpa constraints; dokumen v19
+// dimigrasi identitas (`@lakar/core` MIGRATIONS[19]).
+export const SCHEMA_VERSION = 20 as const;
 
 // ---------------------------------------------------------------------------
 // Primitif
@@ -287,6 +290,13 @@ const effectShape = {
   backdropBlur: Size.optional(),
   rotation: Px.optional(),
   shadows: z.array(Shadow).optional(),
+  /** Cermin horizontal/vertikal (paritas Figma ⇧H/⇧V, v20): `scale(-1,1)`/`scale(1,-1)` sesudah rotasi. */
+  flipX: z.boolean().optional(),
+  flipY: z.boolean().optional(),
+  /** Disembunyikan (Figma ⇧⌘H, v20): tidak dirender dan tidak mengambil ruang di auto layout. */
+  hidden: z.boolean().optional(),
+  /** Dikunci (Figma ⇧⌘L, v20): tidak bisa dipilih/digeser di kanvas; hanya perilaku editor, render tidak berubah. */
+  locked: z.boolean().optional(),
 };
 
 /** Visual tanpa radius (ellipse, path). */
@@ -804,6 +814,31 @@ const xyOnlyWhenAbsolute = (v: Positioned, ctx: z.RefinementCtx) => {
   }
 };
 
+/**
+ * Node bebas (v20, anak non-board halaman): diletakkan dengan koordinat halaman — wajib `position:'absolute'` dan
+ * x/y angka; ukuran `fill` dan constraints tidak bermakna tanpa parent. Board tidak terkena aturan ini.
+ */
+export function pageRootIssues(n: { type?: unknown; position?: unknown; x?: unknown; y?: unknown; width?: unknown; height?: unknown; constraints?: unknown }): { path: string[]; message: string }[] {
+  if (n.type === 'board') return [];
+  const out: { path: string[]; message: string }[] = [];
+  const hint = 'node langsung di halaman (node bebas) wajib position:"absolute" dengan x/y koordinat halaman';
+  if (n.position !== 'absolute') out.push({ path: ['position'], message: hint });
+  for (const k of ['x', 'y'] as const) if (typeof n[k] !== 'number') out.push({ path: [k], message: hint });
+  for (const k of ['width', 'height'] as const) if (n[k] === 'fill') out.push({ path: [k], message: `node bebas tidak punya parent untuk diisi: ${k} "fill" tidak boleh (pakai angka atau "hug")` });
+  if (n.constraints !== undefined) out.push({ path: ['constraints'], message: 'node bebas tidak punya parent: constraints tidak boleh' });
+  return out;
+}
+const pageRootRefine = (p: { children: readonly Record<string, unknown>[] }, ctx: z.RefinementCtx) => {
+  p.children.forEach((c, i) => {
+    for (const issue of pageRootIssues(c)) ctx.addIssue({ code: 'custom', path: ['children', i, ...issue.path], message: issue.message });
+  });
+};
+
+/** Board (bukan node bebas) — penyaring anak halaman v20. */
+export const isBoard = <N extends { type: string }>(n: N): n is Extract<N, { type: 'board' }> => n.type === 'board';
+/** Board halaman saja (urutan dokumen); node bebas dilewati. */
+export const pageBoards = <N extends { type: string }>(p: { readonly children: readonly N[] }): Extract<N, { type: 'board' }>[] => p.children.filter(isBoard);
+
 /** `runs` (v15): tiap rentang harus di dalam `content`, terurut menaik, dan tidak tumpang-tindih. */
 const runsWithinContent = (
   v: { content?: unknown; runs?: readonly { start: number; length: number }[] | undefined },
@@ -867,6 +902,8 @@ export type LeafNode = TextNode | RectNode | EllipseNode | PathNode | IconNode;
 export type ChildNode = FrameNode | LeafNode | InstanceNode;
 export type BoardNode = BoardInput & { id: string; children: ChildNode[] };
 export type AnyNode = BoardNode | ChildNode;
+/** Anak langsung halaman (v20): board, atau node bebas (non-board absolute berkoordinat halaman). */
+export type PageChild = BoardNode | ChildNode;
 export type NodeInput = BoardInput | FrameInput | TextInput | RectInput | EllipseInput | PathInput | IconInput | InstanceInput;
 
 /**
@@ -876,7 +913,7 @@ export type NodeInput = BoardInput | FrameInput | TextInput | RectInput | Ellips
 export type ExpandedFrameNode = FrameInput & { id: string; children: ExpandedChildNode[] };
 export type ExpandedChildNode = ExpandedFrameNode | LeafNode;
 export type ExpandedBoardNode = BoardInput & { id: string; children: ExpandedChildNode[] };
-export type ExpandedPage = { id: string; name: string; children: ExpandedBoardNode[] };
+export type ExpandedPage = { id: string; name: string; children: (ExpandedBoardNode | ExpandedChildNode)[] };
 
 /** Alamat node pada dokumen ter-ekspansi: id tersimpan atau alamat komposit. */
 const Address = z.string().regex(NODE_ADDRESS_PATTERN, 'alamat node: ID 8 karakter [A-Za-z0-9] atau ID dipisah "/"');
@@ -909,7 +946,10 @@ function nodeBranch(id: z.ZodString, leaves: readonly z.ZodType[], withInstance:
   const options = [frame, ...leaves, ...(withInstance ? [instance] : [])] as unknown as [typeof TextInput, ...(typeof TextInput)[]];
   child = z.discriminatedUnion('type', options);
   const board = z.object({ ...boardShape, id, children: z.array(child) }).strict();
-  const page = z.object({ id: Id, name: Name, children: z.array(board) }).strict();
+  // v20: anak halaman = board atau node bebas (aturan posisi node bebas di `pageRootIssues`).
+  const root = z.discriminatedUnion('type', [board, ...options] as unknown as [typeof TextInput, ...(typeof TextInput)[]]);
+  // `background` (v20, paritas Figma panel Page): warna latar kanvas halaman; tanpa = latar kanvas aplikasi.
+  const page = z.object({ id: Id, name: Name, background: HexColor.optional(), children: z.array(root) }).strict().superRefine(pageRootRefine);
   return { frame, instance, child, board, page };
 }
 
@@ -945,8 +985,8 @@ export const NodeInput = z.discriminatedUnion('type', [
   InstanceInput,
 ] as unknown as [typeof TextInput, ...(typeof TextInput)[]]) as unknown as z.ZodType<NodeInput>;
 
-export const Page = z.object({ id: Id, name: Name, children: z.array(BoardNode) }).strict();
-export type Page = z.infer<typeof Page>;
+export const Page = stored.page as unknown as z.ZodType<{ id: string; name: string; background?: string; children: PageChild[] }>;
+export type Page = { id: string; name: string; background?: string; children: PageChild[] };
 
 // ---------------------------------------------------------------------------
 // Komentar canvas (v10, epic kolaborasi-agen; fixRequest v11, spec-comment-to-fix)
@@ -1072,7 +1112,7 @@ export type TokenModeIssue = { path: (string | number)[]; message: string };
 export function tokenModeIssues(doc: {
   tokens?: Readonly<Record<string, { modes?: Readonly<Record<string, unknown>> | undefined }>> | undefined;
   tokenModes?: readonly string[] | undefined;
-  pages: readonly { children: readonly { themeMode?: string | undefined }[] }[];
+  pages: readonly { children: readonly { type?: string; themeMode?: string | undefined }[] }[];
 }): TokenModeIssue[] {
   const out: TokenModeIssue[] = [];
   const declared = doc.tokenModes;
@@ -1094,8 +1134,14 @@ export function tokenModeIssues(doc: {
  * Board `boardId` di halaman mana pun (generik: dokumen tersimpan maupun ter-resolve), atau undefined.
  * Render memegang salinannya sendiri (dist render dimuat di Chromium tanpa bundler).
  */
-export function findBoard<B extends { id: string }>(doc: { pages: readonly { children: readonly B[] }[] }, boardId: string): B | undefined {
-  for (const p of doc.pages) for (const b of p.children) if (b.id === boardId) return b;
+export function findBoard<B extends { id: string; type: string }>(doc: { pages: readonly { children: readonly B[] }[] }, boardId: string): Extract<B, { type: 'board' }> | undefined {
+  for (const p of doc.pages) for (const b of p.children) if (b.id === boardId && b.type === 'board') return b as Extract<B, { type: 'board' }>;
+  return undefined;
+}
+
+/** Anak halaman `rootId` (board atau node bebas, v20) beserta halamannya, atau undefined. */
+export function findRoot<R extends { id: string }>(doc: { pages: readonly { id: string; children: readonly R[] }[] }, rootId: string): { root: R; pageId: string } | undefined {
+  for (const p of doc.pages) for (const r of p.children) if (r.id === rootId) return { root: r, pageId: p.id };
   return undefined;
 }
 

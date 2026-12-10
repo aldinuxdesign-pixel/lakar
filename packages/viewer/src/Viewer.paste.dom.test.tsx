@@ -119,6 +119,24 @@ describe('Viewer — paste', () => {
     expect(await screen.findByText('Pasted · Pricing')).toBeInTheDocument();
   });
 
+  it('baris layer hasil paste digulir ke tampilan begitu muncul di dokumen yang dimuat ulang (sidebar kiri fokus)', async () => {
+    const scrolled: string[] = [];
+    const orig = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = function (this: Element) {
+      const id = this.getAttribute('data-layer');
+      if (id) scrolled.push(id);
+    };
+    try {
+      const v = await openViewer(HTML_REPORT);
+      await v.user.click(layer(CARD)!);
+      paste({ html: '<section><h1>Pricing</h1></section>', text: 'Pricing' });
+      await waitFor(() => expect(layer(PASTED.id)).toHaveAttribute('aria-selected', 'true'));
+      await waitFor(() => expect(scrolled).toContain(PASTED.id));
+    } finally {
+      Element.prototype.scrollIntoView = orig;
+    }
+  });
+
   it('SVG: toast dengan Undo paste dan Details (tanpa kind di body)', async () => {
     const v = await openViewer({ kind: 'svg', paths: 2, kept: [], dropped: [] });
     expect(layer(CARD)).not.toBeNull();

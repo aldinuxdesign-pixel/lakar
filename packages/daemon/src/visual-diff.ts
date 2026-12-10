@@ -11,7 +11,7 @@ import type { FastifyInstance } from 'fastify';
 import pixelmatch from 'pixelmatch';
 import { glyphScan } from '@lakar/check';
 import type { BoardMeasure, RenderPort } from '@lakar/ports';
-import { LakarError, SESSION_HEADER, findBoard, resolveDocument, type LakarDocument, type ResolvedDocument } from '@lakar/schema';
+import { LakarError, SESSION_HEADER, findRoot, resolveDocument, type LakarDocument, type ResolvedDocument } from '@lakar/schema';
 import { z } from 'zod';
 import { notFound } from './errors.js';
 import { readRevision } from './files.js';
@@ -19,6 +19,7 @@ import { locateNode } from './inspect.js';
 import { decodePng, encodePng, type DecodedPng } from './png.js';
 import { NO_ACTIVE_DOC_HINT, type Session } from './sessions.js';
 import type { DocStore } from './store.js';
+import { boardLike } from './free-nodes.js';
 
 /** Ambang beda warna pixelmatch (0–1, jarak OKLab HyAB); default pustaka. Piksel antialiasing tidak dihitung. */
 export const DIFF_THRESHOLD = 0.1;
@@ -563,8 +564,8 @@ export function registerVisualDiffRoutes(app: FastifyInstance, { docs, store, re
       boardId = body.boardId ?? after.pages[0]?.children[0]?.id ?? before.pages[0]?.children[0]?.id;
       if (!boardId) throw notFound(`dokumen ${slug} belum punya board di r${fromRev} maupun r${toRev}`, 'buat board dulu lewat execute');
     }
-    const boardFrom = findBoard(before, boardId);
-    const boardTo = findBoard(after, boardId);
+    const boardFrom = findRoot(before, boardId)?.root;
+    const boardTo = findRoot(after, boardId)?.root;
     if (!boardFrom && !boardTo) throw notFound(`board ${boardId} tidak ada di dokumen ${slug} r${fromRev} maupun r${toRev}`, 'pakai ID board dari list_boards');
 
     const shoot = async (doc: ResolvedDocument, board: Side['board'] | undefined): Promise<Side | null> => {
@@ -572,7 +573,7 @@ export function registerVisualDiffRoutes(app: FastifyInstance, { docs, store, re
       assertIcons(board);
       const [png, measure] = await Promise.all([
         render.screenshot(doc, board.id),
-        render.measure(doc, board.id, { allowGlyphs: glyphScan(board).allowGlyphs }),
+        render.measure(doc, board.id, { allowGlyphs: glyphScan(boardLike(board)).allowGlyphs }),
       ]);
       return { raster: decodePng(png), measure, board };
     };

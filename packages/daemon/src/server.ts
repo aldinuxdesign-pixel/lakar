@@ -1,6 +1,6 @@
 // HTTP API lakard (fastify, 127.0.0.1). Bentuk respons AD-11: {ok:true,data} | {ok:false,error}.
 import Fastify, { type FastifyInstance, type FastifyReply } from 'fastify';
-import { changedNodeIds, touchedBoards, boundsOf, glyphScan } from '@lakar/check';
+import { changedNodeIds, touchedRoots, boundsOf, glyphScan } from '@lakar/check';
 import { DocumentLocks, applyOps, createDocument, transact } from '@lakar/core';
 import { photoRefsInCode, runSnippet } from '@lakar/exec';
 import { parseDtcgTokens } from '@lakar/codegen';
@@ -27,7 +27,9 @@ import {
   type IconGlyph,
   type LakarDocument,
   type ResolvedDocument,
+  pageBoards,
 } from '@lakar/schema';
+import { boardLike, freeNodesField, rootIconRefs } from './free-nodes.js';
 import { z } from 'zod';
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -36,7 +38,7 @@ import { imageSize, readAsset, writeAsset } from './assets.js';
 import { IMAGE_MAX_BYTES } from './photos/providers.js';
 import { PhotoService, SEARCH_LIMIT_MAX } from './photos/service.js';
 import { STATUS, notFound } from './errors.js';
-import { runCheck } from './check.js';
+import { runCheck, runRootChecks } from './check.js';
 import { CheckLedger } from './checks.js';
 import { RENDER_PAGE_BOOTSTRAP_JS, RENDER_PAGE_CSP, RENDER_PAGE_HTML, readMediabunnyBundle, readRenderModule } from './chromium.js';
 import type { DaemonConfig } from './config.js';
@@ -107,7 +109,7 @@ function imageAssetIds(n: unknown, out: Set<string> = new Set()): Set<string> {
 }
 
 /** Board pertama di halaman pertama: default screenshot/export tanpa id. */
-const firstBoardId = (doc: { pages: readonly { children: readonly { id: string }[] }[] }): string | undefined => doc.pages[0]?.children[0]?.id;
+const firstBoardId = (doc: { pages: readonly { children: readonly { id: string; type: string }[] }[] }): string | undefined => doc.pages[0]?.children.find((c) => c.type === 'board')?.id;
 
 // Tanpa `.strict()` seperti dulu (kunci lain diabaikan). Tanpa slug = dokumen fokus viewer, atau dokumen baru.
 // `name` hanya divalidasi bila slug tidak ada: dengan slug, kunci lain diabaikan seperti dulu (AD-4).
@@ -366,7 +368,7 @@ export function buildServer({
     // Cek dua arah anti-tabrakan slug: join tidak menempel di atas file lokal (memori/disk/arsip),
     // dan helper slug files.ts sebaliknya menghindari slug room yang sedang ter-mount.
     claimed: (slug) => slugClaimed(docs, store, slug),
-    touched: (prev, next) => touchedBoards(resolveDocument(prev), resolveDocument(next)),
+    touched: (prev, next) => touchedRoots(resolveDocument(prev), resolveDocument(next)),
     // Leave melepas sesi yang terpaku ke room itu (seperti delete lokal) dan membuang fokus/seleksinya.
     onLeave: (slug) => {
       sessions.retarget(slug, undefined);
@@ -452,8 +454,9 @@ export function buildServer({
   const nodeNotFound = (id: string, slug: string) => notFound(`node ${id} tidak ada di dokumen ${slug}`, 'pakai ID dari created[] execute atau list_boards');
 
   /** Ikon dokumen lama yang tidak dikenal katalog → ICON_UNKNOWN + 3 saran sebelum render (AD-9). */
-  const assertIcons = (board: Parameters<typeof iconRefs>[0]) => {
-    for (const r of iconRefs(board)) icons.canonical(r.lib, r.icon);
+  // Board atau node bebas (v20; dibungkus board semu untuk penelusur ikon).
+  const assertIcons = (board: ResolvedDocument['pages'][number]['children'][number]) => {
+    for (const r of iconRefs(boardLike(board))) icons.canonical(r.lib, r.icon);
   };
 
   // Status daemon tanpa sesi (AD-11 `status`): versi, pool render, font, ikon, sesi.
@@ -505,7 +508,7 @@ export function buildServer({
   });
 
   /** Target respons tulis: dokumen yang benar-benar diubah (pin sesi), supaya agen tahu di mana ia bekerja. */
-  const targetOf = (slug: string, doc: LakarDocument) => ({ slug, name: slug, boardIds: doc.pages.flatMap((p) => p.children.map((b) => b.id)) });
+  const targetOf = (slug: string, doc: LakarDocument) => ({ slug, name: slug, boardIds: doc.pages.flatMap((p) => p.children.filter((b) => b.type === 'board').map((b) => b.id)) });
   /** Aplikasi Lakar tersambung (minimal satu stream `/viewer/events`). */
   const viewerOpen = () => activity.viewerCount > 0;
   const VIEWER_CLOSED_HINT = 'aplikasi Lakar tidak terbuka: minta pengguna membuka aplikasi Lakar untuk melihat desain secara live';
@@ -728,11 +731,11 @@ export function buildServer({
         const t0 = performance.now();
         const before = resolveDocument(doc);
         const after = resolveDocument(committed.doc);
-        const touched = touchedBoards(before, after);
+        const touched = touchedRoots(before, after);
         let ran;
         try {
-          for (const id of touched) for (const r of iconRefs(findBoard(after, id)!)) icons.canonical(r.lib, r.icon);
-          ran = await runCheck(render, after, touched, boardHeights);
+          for (const id of touched) for (const r of rootIconRefs(after, id)) icons.canonical(r.lib, r.icon);
+          ran = await runRootChecks(render, after, touched, boardHeights);
         } catch (e) {
           if (e instanceof LakarError) {
             throw failWith(new LakarError(e.code, e.message, { hint: [e.hint, NOT_COMMITTED].filter(Boolean).join('; '), retryable: e.retryable }), doc.rev);
@@ -745,7 +748,7 @@ export function buildServer({
         const findings = ran.findings.filter((f) => f.level !== 'info');
         const summary = summarizeFindings(findings);
         checked = {
-          check: { boards: touched, summary, findings },
+          check: { boards: ran.boards.map((b) => b.id), summary, findings },
           bounds,
           ...(truncated > 0 ? { boundsTruncated: truncated } : {}),
           checkMs: Math.round((performance.now() - t0) * 10) / 10,
@@ -825,7 +828,7 @@ export function buildServer({
       const entry = committed.entry!;
       await store.commit(slug, committed.doc, { ...entry, ...authorOf(session as never) });
       docs.set(slug, committed.doc);
-      return { doc: committed.doc, inverse: committed.inverse, created: committed.created, refs: committed.value.refs, boards: touchedBoards(resolveDocument(current), resolveDocument(committed.doc)) };
+      return { doc: committed.doc, inverse: committed.inverse, created: committed.created, refs: committed.value.refs, boards: touchedRoots(resolveDocument(current), resolveDocument(committed.doc)) };
     });
     const { boards, ...out } = data;
     if (boards?.length) activity.change({ kind: 'edit', slug, rev: out.doc.rev, boards });
@@ -895,7 +898,7 @@ export function buildServer({
     // Board hug: `height` = tinggi terukur (angka, seperti board fixed) + `heightMode:'hug'`; gagal render → 0.
     const heights = await hugs.ensure(render, resolved);
     const boards = resolved.pages.flatMap((p) =>
-      p.children.map((b) => ({
+      pageBoards(p).map((b) => ({
         id: b.id,
         name: b.name,
         page: p.name,
@@ -912,7 +915,7 @@ export function buildServer({
         childCount: b.children.length,
       })),
     );
-    return ok(reply, { docId: stored.id, slug, rev: stored.rev, boards });
+    return ok(reply, { docId: stored.id, slug, rev: stored.rev, boards, ...freeNodesField(resolved) });
   });
 
   // Inspect node/board (AD-11): properti tersimpan (token apa adanya) + bounds terukur + anak sampai depth.
@@ -922,7 +925,9 @@ export function buildServer({
     const stored = docOf(slug)!;
     const resolved = resolveDocument(stored);
     const hit = locateNode(stored, body.id);
-    const rBoard = hit ? findBoard(resolved, hit.board.id) : undefined;
+    // Akar halaman: board, atau node bebas (v20; dirender sendiri, dibungkus board semu untuk penelusur glyph).
+    const rRoot = hit ? resolved.pages.flatMap((p) => p.children).find((r) => r.id === hit.board.id) : undefined;
+    const rBoard = rRoot ? boardLike(rRoot) : undefined;
     if (!hit || !rBoard) throw nodeNotFound(body.id, slug);
     assertIcons(rBoard);
     // allowGlyphs (AD-8): teks dengan emoji/glyph ikon tetap terukur; temuannya milik layout_check.
@@ -1022,7 +1027,7 @@ export function buildServer({
         );
       }
       boardIds = [body.boardId];
-    } else boardIds = doc.pages.flatMap((p) => p.children.map((b) => b.id));
+    } else boardIds = doc.pages.flatMap((p) => p.children.filter((b) => b.type === 'board').map((b) => b.id));
     for (const id of boardIds) assertIcons(findBoard(doc, id)!);
     const ran = await runCheck(render, doc, boardIds, hugs.known(doc));
     checks.record(stored.id, stored.rev, stored.rev, ran.boards);

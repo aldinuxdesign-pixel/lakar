@@ -2,7 +2,7 @@
 // path, fill gambar, layar gulir hasil `duplicate`, dan fill efek conic/noise/mesh (story 22). Golden + piksel sampel +
 // bounds numerik + determinisme byte-identik + latensi.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { resolveDocument, type ResolvedDocument } from '@lakar/schema';
+import { resolveDocument, type BoardNode, type ResolvedDocument } from '@lakar/schema';
 // Tes boleh memakai core lewat path relatif (manifest render TIDAK bergantung pada @lakar/core).
 import { beginTransaction, createDocument } from '../../core/src/index.js';
 import type { BoardMeasure, NodeBounds } from '../src/index.js';
@@ -392,7 +392,7 @@ describe.skipIf(!browserInstalled)('render properti visual (Chromium, tanpa daem
     tx.add(a, { type: 'rect', name: 'Kaki', width: 'fill', height: 40, fills: solid('#455A64') });
     const b = tx.duplicate(a, { name: 'B', x: 360 });
     doc = tx.commit('layar gulir').doc;
-    const boardB = doc.pages[0]!.children.find((n) => n.id === b)!;
+    const boardB = doc.pages[0]!.children.find((n) => n.id === b)! as BoardNode;
     const scrollB = boardB.children.find((n) => n.name === 'Scroll / Daftar')!.id;
     const tx2 = beginTransaction(doc, { sessionId: 'tes-render' });
     tx2.update(scrollB, { scrollY: 200 });

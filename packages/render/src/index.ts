@@ -6,7 +6,7 @@
 import type { IconGlyph, ResolvedBoardNode as BoardNode, ResolvedDocument as LakarDocument } from '@lakar/schema';
 import { codePointLabel, fontKey, fontRequests, loadFaces, missingFaces, uncoveredGlyphs, type FontFaceSource, type FontRequest } from './fonts.js';
 import { assetIds, decodeAssets, decodeDataUrls, inlineDataUrls } from './assets.js';
-import { mountBoardNode } from './layout.js';
+import { mountBoardNode, mountRootNode, rootContainer } from './layout.js';
 import { glyphMap, iconKey, iconRefs } from './icon.js';
 import { DEFAULT_ASSET_BASE } from './paint.js';
 import { measureBoard, type BoardMeasure } from './measure.js';
@@ -159,9 +159,22 @@ export type RenderResult =
   | { ok: false; code: 'ICON_UNKNOWN'; icons: string[]; message: string };
 
 export function findBoard(doc: LakarDocument, boardId: string): BoardNode | undefined {
-  for (const p of doc.pages) for (const b of p.children) if (b.id === boardId) return b;
+  for (const p of doc.pages) for (const b of p.children) if (b.id === boardId && b.type === 'board') return b;
   return undefined;
 }
+
+/** Target render anak halaman (v20): board, atau node bebas beserta pembungkus semunya untuk penelusur font/aset. */
+type RenderTarget = { kind: 'board'; board: BoardNode } | { kind: 'root'; node: ChildNode; board: BoardNode };
+function findTarget(doc: LakarDocument, id: string): RenderTarget | undefined {
+  for (const p of doc.pages)
+    for (const r of p.children) {
+      if (r.id !== id) continue;
+      return r.type === 'board' ? { kind: 'board', board: r } : { kind: 'root', node: r as unknown as ChildNode, board: rootContainer(r as never) as unknown as BoardNode };
+    }
+  return undefined;
+}
+const mountTarget = (t: RenderTarget, root: HTMLElement, ctx: Parameters<typeof mountBoardNode>[2]): HTMLElement =>
+  t.kind === 'board' ? mountBoardNode(t.board as never, root, ctx) : mountRootNode(t.node as never, root, ctx);
 
 /** Tinggi viewport awal board `height:'hug'` (sebelum mount; tinggi akhir = hasil ukur). */
 export const HUG_VIEWPORT_HEIGHT = 900;
@@ -174,6 +187,20 @@ export function boardViewport(b: { readonly width: number; readonly height: numb
   return { width: Math.max(1, Math.ceil(b.width)), height: Math.max(1, Math.ceil(typeof b.height === 'number' ? b.height : HUG_VIEWPORT_HEIGHT)) };
 }
 
+/** Lebar viewport awal node bebas hug/tanpa lebar angka; pembungkus max-content, angka ini hanya ruang layout awal. */
+export const FREE_ROOT_VIEWPORT_WIDTH = 1440;
+
+/**
+ * Viewport render awal untuk akar halaman (board atau node bebas v20). Board memakai ukuran tetapnya; node bebas
+ * hug memakai ruang lapang lalu pemanggil menyamakan viewport dengan hasil ukur sebelum screenshot.
+ */
+export function pageRootViewport(root: { readonly type?: unknown; readonly width?: unknown; readonly height?: unknown }): { width: number; height: number } {
+  if (root.type === 'board' && typeof root.width === 'number') return boardViewport({ width: root.width, height: root.height === 'hug' ? 'hug' : typeof root.height === 'number' ? root.height : HUG_VIEWPORT_HEIGHT });
+  const width = typeof root.width === 'number' && Number.isFinite(root.width) ? Math.max(FREE_ROOT_VIEWPORT_WIDTH, Math.ceil(root.width)) : FREE_ROOT_VIEWPORT_WIDTH;
+  const height = typeof root.height === 'number' && Number.isFinite(root.height) ? Math.max(1, Math.ceil(root.height)) : HUG_VIEWPORT_HEIGHT;
+  return { width, height };
+}
+
 /**
  * Ganti isi `root` dengan DOM board `boardId` (tanpa memuat font). Mengembalikan elemen board.
  * `icons` = data glyph (JSON); ikon tanpa glyph → elemen kosong berukuran size.
@@ -184,9 +211,9 @@ export function mountBoard(
   root: HTMLElement,
   opts: { assetBase?: string; icons?: readonly IconGlyph[]; presets?: PresetTable; animationMode?: AnimationCompileMode; animationTimeMs?: number; prototypeAnimations?: boolean } = {},
 ): HTMLElement {
-  const board = findBoard(doc, boardId);
-  if (!board) throw new Error(`board ${boardId} tidak ada`);
-  return mountBoardNode(board, root, { assetBase: opts.assetBase ?? DEFAULT_ASSET_BASE, icons: glyphMap(opts.icons), keyframes: doc.keyframes ?? {}, ...(opts.presets ? { presets: opts.presets } : {}), ...(opts.animationMode ? { animationMode: opts.animationMode } : {}), ...(opts.animationTimeMs !== undefined ? { animationTimeMs: opts.animationTimeMs } : {}), ...(opts.prototypeAnimations !== undefined ? { prototypeAnimations: opts.prototypeAnimations } : {}) });
+  const target = findTarget(doc, boardId);
+  if (!target) throw new Error(`board ${boardId} tidak ada`);
+  return mountTarget(target, root, { assetBase: opts.assetBase ?? DEFAULT_ASSET_BASE, icons: glyphMap(opts.icons), keyframes: doc.keyframes ?? {}, ...(opts.presets ? { presets: opts.presets } : {}), ...(opts.animationMode ? { animationMode: opts.animationMode } : {}), ...(opts.animationTimeMs !== undefined ? { animationTimeMs: opts.animationTimeMs } : {}), ...(opts.prototypeAnimations !== undefined ? { prototypeAnimations: opts.prototypeAnimations } : {}) });
 }
 
 const describe = (r: FontRequest) => `${r.family} ${r.weight} ${r.style}`;
@@ -222,8 +249,10 @@ export async function renderBoard(
     prototypeAnimations?: boolean | undefined;
   },
 ): Promise<RenderResult> {
-  const board = findBoard(doc, boardId);
-  if (!board) throw new Error(`board ${boardId} tidak ada`);
+  const target = findTarget(doc, boardId);
+  if (!target) throw new Error(`board ${boardId} tidak ada`);
+  // Node bebas (v20): penelusur font/aset/ikon memakai pembungkus semu; mount memakai `mountRootNode`.
+  const board = target.board;
   const icons = glyphMap(opts.icons);
   const absentIcons = iconRefs(board)
     .map((r) => iconKey(r.lib, r.icon))
@@ -252,7 +281,7 @@ export async function renderBoard(
   }
   const mountOpts = { assetBase, icons, keyframes: doc.keyframes ?? {}, ...(opts.presets ? { presets: opts.presets } : {}), ...(opts.animationTimeMs !== undefined ? { animationTimeMs: opts.animationTimeMs } : {}), ...(opts.prototypeAnimations !== undefined ? { prototypeAnimations: opts.prototypeAnimations } : {}) };
   const measureMode = opts.animationMode === 'static' ? 'measure' : opts.animationMode;
-  const el = mountBoardNode(board, root, { ...mountOpts, ...(measureMode ? { animationMode: measureMode } : {}) });
+  const el = mountTarget(target, root, { ...mountOpts, ...(measureMode ? { animationMode: measureMode } : {}) });
   // Bitmap efek (mesh PNG, ubin noise SVG) di-decode sebelum 2 rAF dan ukur; dipegang sampai ukur selesai.
   const effectImages = await decodeDataUrls(d, inlineDataUrls(el));
   await d.fonts.ready;
@@ -264,7 +293,7 @@ export async function renderBoard(
   const measure = measureBoard(el);
   // Mode static: ukur dulu geometri dasar, baru aktifkan style freeze/poster di pass kedua.
   if (opts.animationMode === 'static') {
-    mountBoardNode(board, root, { ...mountOpts, animationMode: 'static' });
+    mountTarget(target, root, { ...mountOpts, animationMode: 'static' });
     await decodeDataUrls(d, inlineDataUrls(root));
     await nextFrame(w);
     await nextFrame(w);

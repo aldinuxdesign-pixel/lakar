@@ -12,9 +12,10 @@ import { iconRefs, vectorToSvg } from '@lakar/render';
 import { homedir } from 'node:os';
 import { stat, writeFile } from 'node:fs/promises';
 import { basename, isAbsolute, join, resolve } from 'node:path';
-import { ANIMATION_PRESETS, LakarError, SLUG_PATTERN, findBoard, resolveDocument, type IconGlyph, type LakarDocument, type ResolvedDocument } from '@lakar/schema';
+import { ANIMATION_PRESETS, LakarError, SLUG_PATTERN, findBoard, findRoot, pageBoards, resolveDocument, type IconGlyph, type LakarDocument, type ResolvedDocument } from '@lakar/schema';
 import { z } from 'zod';
 import { notFound } from './errors.js';
+import { boardLike } from './free-nodes.js';
 import { locateNode } from './inspect.js';
 import { readPngSize } from './png.js';
 import { parseRevParam, readRevision, slugify } from './files.js';
@@ -111,6 +112,16 @@ export function contentDisposition(filename: string): string {
   return ascii === filename ? quoted : `${quoted}; filename*=UTF-8''${encodeURIComponent(filename)}`;
 }
 
+/**
+ * Akar halaman target export (`boardId` wire lama): board, atau node bebas v20. `scan` adalah bentuk
+ * board-like HANYA untuk penelusur ikon/glyph; render dan identitas target tetap memakai `root` asli.
+ */
+function exportPageRoot(doc: ResolvedDocument, boardId: string, slug: string) {
+  const hit = findRoot(doc, boardId);
+  if (!hit) throw notFound(`board ${boardId} tidak ada di dokumen ${slug}`, 'pilih board lain');
+  return { root: hit.root, scan: boardLike(hit.root) };
+}
+
 export function registerExportRoutes(app: FastifyInstance, { docs, store, render, icons, rooms, exportDeadlineMs = EXPORT_DEADLINE_DEFAULT_MS }: ExportRoutesOptions): void {
   app.post<{ Params: { slug: string } }>('/viewer/docs/:slug/export', async (req, reply) => {
     const { slug } = req.params;
@@ -125,21 +136,20 @@ export function registerExportRoutes(app: FastifyInstance, { docs, store, render
     const stored = docs.get(slug) ?? rooms?.doc(slug) ?? (await peekDocument(store, slug));
     if (!stored) throw notFound(`dokumen ${slug} tidak ada`, 'pakai slug dari GET /viewer/docs');
     const doc = resolveDocument(stored);
-    const board = findBoard(doc, boardId);
-    if (!board) throw notFound(`board ${boardId} tidak ada di dokumen ${slug}`, 'pilih board lain');
-    // Copy as PNG (story 8.7): nodeId opsional = satu node tersimpan di dalam board (locateNode di dokumen
-    // tersimpan hanya me-resolve id tersimpan, bukan alamat komposit `a/b` isi instance). Node board lain → 404.
+    const { root, scan } = exportPageRoot(doc, boardId, slug);
+    // Copy as PNG (story 8.7): nodeId opsional = satu node tersimpan di dalam akar halaman itu (locateNode di dokumen
+    // tersimpan hanya me-resolve id tersimpan, bukan alamat komposit `a/b` isi instance). Node akar lain → 404.
     const hit = nodeId === undefined ? undefined : locateNode(stored, nodeId);
-    if (nodeId !== undefined && (!hit || hit.board.id !== board.id)) {
+    if (nodeId !== undefined && (!hit || hit.board.id !== root.id)) {
       throw notFound(`node ${nodeId} tidak ada di board ${boardId} dokumen ${slug}`, 'pilih node di dalam board itu');
     }
     // AD-9: ikon yang tidak dikenal katalog → ICON_UNKNOWN sebelum render.
-    for (const ref of iconRefs(board)) icons.canonical(ref.lib, ref.icon);
-    const png = await render.screenshot(doc, board.id, { scale, ...(hit && hit.node.id !== board.id ? { nodeId: hit.node.id } : {}) });
+    for (const ref of iconRefs(scan)) icons.canonical(ref.lib, ref.icon);
+    const png = await render.screenshot(doc, root.id, { scale, ...(hit && hit.node.id !== root.id ? { nodeId: hit.node.id } : {}) });
     return reply
       .code(200)
       .header('content-type', 'image/png')
-      .header('content-disposition', `attachment; filename="${exportFileName(slug, hit?.node ?? board, scale)}"`)
+      .header('content-disposition', `attachment; filename="${exportFileName(slug, hit?.node ?? root, scale)}"`)
       .header('cache-control', 'no-store')
       .send(Buffer.from(png));
   });
@@ -204,7 +214,7 @@ export function registerExportRoutes(app: FastifyInstance, { docs, store, render
       }
     }
     const doc = resolveDocument(stored);
-    const board = boardRaw === undefined ? doc.pages[0]?.children[0] : findBoard(doc, boardRaw);
+    const board = boardRaw === undefined ? doc.pages.flatMap((p) => pageBoards(p))[0] : findBoard(doc, boardRaw);
     if (!board) throw notFound(`board ${String(boardRaw ?? '(pertama)')} tidak ada di dokumen ${slug}${rev !== undefined ? ` r${rev}` : ''}`, 'pilih board dari versi itu');
     for (const ref of iconRefs(board)) icons.canonical(ref.lib, ref.icon);
     const png = await render.screenshot(doc, board.id);
@@ -234,13 +244,12 @@ export function registerExportRoutes(app: FastifyInstance, { docs, store, render
     const stored = docs.get(slug) ?? (await peekDocument(store, slug));
     if (!stored) throw notFound(`dokumen ${slug} tidak ada`, 'pakai slug dari GET /viewer/docs');
     const doc = resolveDocument(stored);
-    const board = findBoard(doc, boardId);
-    if (!board) throw notFound(`board ${boardId} tidak ada di dokumen ${slug}`, 'pilih board lain');
+    const { root, scan } = exportPageRoot(doc, boardId, slug);
     const hit = nodeId === undefined ? undefined : locateNode(doc, nodeId);
-    if (nodeId !== undefined && (!hit || hit.board.id !== board.id)) {
+    if (nodeId !== undefined && (!hit || hit.board.id !== root.id)) {
       throw notFound(`node ${nodeId} tidak ada di board ${boardId} dokumen ${slug}`, 'pilih node di dalam board itu');
     }
-    const target = hit?.node ?? board;
+    const target = hit?.node ?? root;
     // Sanitasi tujuan: dir absolut (≈ diperluas), name basename tanpa ekstensi format.
     if (!isAbsolute(dir) && dir !== '~' && !dir.startsWith('~/')) {
       throw new LakarError('SCHEMA_INVALID', `dir harus path absolut atau ~: ${JSON.stringify(dir)}`, { hint: EXPORT_FILE_HINT });
@@ -264,21 +273,21 @@ export function registerExportRoutes(app: FastifyInstance, { docs, store, render
       if (ttype !== 'path' && ttype !== 'frame' && ttype !== 'board') {
         throw new LakarError('EXPORT_FAILED', `node ${ttype ?? 'ini'} tidak bisa diekspor sebagai SVG`, { hint: 'SVG mendukung path dan frame; pakai format png untuk layer ini' });
       }
-      for (const ref of iconRefs(board)) icons.canonical(ref.lib, ref.icon);
+      for (const ref of iconRefs(scan)) icons.canonical(ref.lib, ref.icon);
       const out = vectorToSvg(target as Parameters<typeof vectorToSvg>[0], { keyframes: stored.keyframes, presets: ANIMATION_PRESETS });
       bytes = Buffer.from(out.svg, 'utf8');
       dropped = out.dropped;
     } else if (format === 'mp4' || format === 'webm') {
       if (!render.video) throw new LakarError('EXPORT_FAILED', 'renderer tidak mendukung export video', { hint: 'gunakan daemon dengan renderer Chromium WebCodecs', retryable: false });
       const storedHit = nodeId === undefined ? undefined : locateNode(stored, nodeId);
-      for (const ref of iconRefs(board)) icons.canonical(ref.lib, ref.icon);
+      for (const ref of iconRefs(scan)) icons.canonical(ref.lib, ref.icon);
       const settings = videoSettings({ format, durationSeconds: r.data.durationSeconds, fps: r.data.fps });
-      const video = await render.video(doc, board.id, { scale, ...(storedHit && storedHit.node.id !== board.id ? { nodeId: storedHit.node.id } : {}), format, durationSeconds: settings.durationSeconds, fps: settings.fps });
+      const video = await render.video(doc, root.id, { scale, ...(storedHit && storedHit.node.id !== root.id ? { nodeId: storedHit.node.id } : {}), format, durationSeconds: settings.durationSeconds, fps: settings.fps });
       bytes = Buffer.from(video.data);
     } else {
       const storedHit = nodeId === undefined ? undefined : locateNode(stored, nodeId);
-      for (const ref of iconRefs(board)) icons.canonical(ref.lib, ref.icon);
-      const png = await render.screenshot(doc, board.id, { scale, ...(storedHit && storedHit.node.id !== board.id ? { nodeId: storedHit.node.id } : {}) });
+      for (const ref of iconRefs(scan)) icons.canonical(ref.lib, ref.icon);
+      const png = await render.screenshot(doc, root.id, { scale, ...(storedHit && storedHit.node.id !== root.id ? { nodeId: storedHit.node.id } : {}) });
       bytes = Buffer.from(png);
     }
     let file = join(dirAbs, `${base}.${format}`);
@@ -312,15 +321,14 @@ export function registerExportRoutes(app: FastifyInstance, { docs, store, render
     const stored = docs.get(slug) ?? rooms?.doc(slug) ?? (await peekDocument(store, slug));
     if (!stored) throw notFound(`dokumen ${slug} tidak ada`, 'pakai slug dari GET /viewer/docs');
     const doc = resolveDocument(stored);
-    const board = findBoard(doc, boardId);
-    if (!board) throw notFound(`board ${boardId} tidak ada di dokumen ${slug}`, 'pilih board lain');
+    const { root, scan } = exportPageRoot(doc, boardId, slug);
     const hit = nodeId === undefined ? undefined : locateNode(doc, nodeId);
-    if (nodeId !== undefined && (!hit || hit.board.id !== board.id)) {
+    if (nodeId !== undefined && (!hit || hit.board.id !== root.id)) {
       throw notFound(`node ${nodeId} tidak ada di board ${boardId} dokumen ${slug}`, 'pilih node di dalam board itu');
     }
-    const target = hit?.node ?? board;
+    const target = hit?.node ?? root;
     const base = safeFileName(name ?? (slugify(target.name) || 'export')) || 'export';
-    for (const ref of iconRefs(board)) icons.canonical(ref.lib, ref.icon);
+    for (const ref of iconRefs(scan)) icons.canonical(ref.lib, ref.icon);
     const used = new Set<string>();
     const files: { name: string; data: Buffer; mime: string }[] = [];
     const deadline = createDeadline(exportDeadlineMs);
@@ -346,7 +354,7 @@ export function registerExportRoutes(app: FastifyInstance, { docs, store, render
           const storedHit = nodeId === undefined ? undefined : locateNode(stored, nodeId);
           const settings = videoSettings({ format: row.format, durationSeconds: row.durationSeconds, fps: row.fps });
           const abort = new AbortController();
-          const work = render.video(doc, board.id, { scale: row.scale, ...(storedHit && storedHit.node.id !== board.id ? { nodeId: storedHit.node.id } : {}), format: row.format, durationSeconds: settings.durationSeconds, fps: settings.fps, signal: abort.signal });
+          const work = render.video(doc, root.id, { scale: row.scale, ...(storedHit && storedHit.node.id !== root.id ? { nodeId: storedHit.node.id } : {}), format: row.format, durationSeconds: settings.durationSeconds, fps: settings.fps, signal: abort.signal });
           const out = await deadline.race(work).catch((e: unknown) => {
             if (e instanceof OutOfTimeError) abort.abort();
             throw e;
@@ -355,7 +363,7 @@ export function registerExportRoutes(app: FastifyInstance, { docs, store, render
           mime = settings.mime;
         } else {
           const storedHit = nodeId === undefined ? undefined : locateNode(stored, nodeId);
-          const png = deadline.race(render.screenshot(doc, board.id, { scale: row.scale, ...(storedHit && storedHit.node.id !== board.id ? { nodeId: storedHit.node.id } : {}) }));
+          const png = deadline.race(render.screenshot(doc, root.id, { scale: row.scale, ...(storedHit && storedHit.node.id !== root.id ? { nodeId: storedHit.node.id } : {}) }));
           bytes = Buffer.from(await png);
           mime = 'image/png';
         }
