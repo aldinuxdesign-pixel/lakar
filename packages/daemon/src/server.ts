@@ -1,6 +1,6 @@
 // HTTP API lakard (fastify, 127.0.0.1). Bentuk respons AD-11: {ok:true,data} | {ok:false,error}.
 import Fastify, { type FastifyInstance, type FastifyReply } from 'fastify';
-import { changedNodeIds, touchedBoards, boundsOf, glyphScan } from '@lakar/check';
+import { changedNodeIds, touchedRoots, boundsOf, glyphScan } from '@lakar/check';
 import { DocumentLocks, applyOps, createDocument, transact } from '@lakar/core';
 import { photoRefsInCode, runSnippet } from '@lakar/exec';
 import { parseDtcgTokens } from '@lakar/codegen';
@@ -29,7 +29,7 @@ import {
   type ResolvedDocument,
   pageBoards,
 } from '@lakar/schema';
-import { boardLike, freeNodesField } from './free-nodes.js';
+import { boardLike, freeNodesField, rootIconRefs } from './free-nodes.js';
 import { z } from 'zod';
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -38,7 +38,7 @@ import { imageSize, readAsset, writeAsset } from './assets.js';
 import { IMAGE_MAX_BYTES } from './photos/providers.js';
 import { PhotoService, SEARCH_LIMIT_MAX } from './photos/service.js';
 import { STATUS, notFound } from './errors.js';
-import { runCheck } from './check.js';
+import { runCheck, runRootChecks } from './check.js';
 import { CheckLedger } from './checks.js';
 import { RENDER_PAGE_BOOTSTRAP_JS, RENDER_PAGE_CSP, RENDER_PAGE_HTML, readMediabunnyBundle, readRenderModule } from './chromium.js';
 import type { DaemonConfig } from './config.js';
@@ -368,7 +368,7 @@ export function buildServer({
     // Cek dua arah anti-tabrakan slug: join tidak menempel di atas file lokal (memori/disk/arsip),
     // dan helper slug files.ts sebaliknya menghindari slug room yang sedang ter-mount.
     claimed: (slug) => slugClaimed(docs, store, slug),
-    touched: (prev, next) => touchedBoards(resolveDocument(prev), resolveDocument(next)),
+    touched: (prev, next) => touchedRoots(resolveDocument(prev), resolveDocument(next)),
     // Leave melepas sesi yang terpaku ke room itu (seperti delete lokal) dan membuang fokus/seleksinya.
     onLeave: (slug) => {
       sessions.retarget(slug, undefined);
@@ -455,8 +455,8 @@ export function buildServer({
 
   /** Ikon dokumen lama yang tidak dikenal katalog → ICON_UNKNOWN + 3 saran sebelum render (AD-9). */
   // Board atau node bebas (v20; dibungkus board semu untuk penelusur ikon).
-  const assertIcons = (board: { type: string; id: string; name: string }) => {
-    for (const r of iconRefs(boardLike(board) as unknown as Parameters<typeof iconRefs>[0])) icons.canonical(r.lib, r.icon);
+  const assertIcons = (board: ResolvedDocument['pages'][number]['children'][number]) => {
+    for (const r of iconRefs(boardLike(board))) icons.canonical(r.lib, r.icon);
   };
 
   // Status daemon tanpa sesi (AD-11 `status`): versi, pool render, font, ikon, sesi.
@@ -508,7 +508,7 @@ export function buildServer({
   });
 
   /** Target respons tulis: dokumen yang benar-benar diubah (pin sesi), supaya agen tahu di mana ia bekerja. */
-  const targetOf = (slug: string, doc: LakarDocument) => ({ slug, name: slug, boardIds: doc.pages.flatMap((p) => p.children.map((b) => b.id)) });
+  const targetOf = (slug: string, doc: LakarDocument) => ({ slug, name: slug, boardIds: doc.pages.flatMap((p) => p.children.filter((b) => b.type === 'board').map((b) => b.id)) });
   /** Aplikasi Lakar tersambung (minimal satu stream `/viewer/events`). */
   const viewerOpen = () => activity.viewerCount > 0;
   const VIEWER_CLOSED_HINT = 'aplikasi Lakar tidak terbuka: minta pengguna membuka aplikasi Lakar untuk melihat desain secara live';
@@ -731,11 +731,11 @@ export function buildServer({
         const t0 = performance.now();
         const before = resolveDocument(doc);
         const after = resolveDocument(committed.doc);
-        const touched = touchedBoards(before, after);
+        const touched = touchedRoots(before, after);
         let ran;
         try {
-          for (const id of touched) for (const r of iconRefs(findBoard(after, id)!)) icons.canonical(r.lib, r.icon);
-          ran = await runCheck(render, after, touched, boardHeights);
+          for (const id of touched) for (const r of rootIconRefs(after, id)) icons.canonical(r.lib, r.icon);
+          ran = await runRootChecks(render, after, touched, boardHeights);
         } catch (e) {
           if (e instanceof LakarError) {
             throw failWith(new LakarError(e.code, e.message, { hint: [e.hint, NOT_COMMITTED].filter(Boolean).join('; '), retryable: e.retryable }), doc.rev);
@@ -748,7 +748,7 @@ export function buildServer({
         const findings = ran.findings.filter((f) => f.level !== 'info');
         const summary = summarizeFindings(findings);
         checked = {
-          check: { boards: touched, summary, findings },
+          check: { boards: ran.boards.map((b) => b.id), summary, findings },
           bounds,
           ...(truncated > 0 ? { boundsTruncated: truncated } : {}),
           checkMs: Math.round((performance.now() - t0) * 10) / 10,
@@ -828,7 +828,7 @@ export function buildServer({
       const entry = committed.entry!;
       await store.commit(slug, committed.doc, { ...entry, ...authorOf(session as never) });
       docs.set(slug, committed.doc);
-      return { doc: committed.doc, inverse: committed.inverse, created: committed.created, refs: committed.value.refs, boards: touchedBoards(resolveDocument(current), resolveDocument(committed.doc)) };
+      return { doc: committed.doc, inverse: committed.inverse, created: committed.created, refs: committed.value.refs, boards: touchedRoots(resolveDocument(current), resolveDocument(committed.doc)) };
     });
     const { boards, ...out } = data;
     if (boards?.length) activity.change({ kind: 'edit', slug, rev: out.doc.rev, boards });

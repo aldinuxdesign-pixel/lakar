@@ -8,13 +8,13 @@
 // level-dokumen `setComments`/`insertPage` (op baru di schema ops.ts — payload utuh, replay deterministik).
 // Tool yang butuh render/jaringan/viewer → NOT_SUPPORTED sama seperti mode file.
 import { randomUUID } from 'node:crypto';
-import { touchedBoards } from '@lakar/check';
+import { touchedRoots } from '@lakar/check';
 import { DocumentLocks, IdAllocator, applyOps, recordOps, transact } from '@lakar/core';
 import { DEFAULT_MEMORY_BYTES, DEFAULT_TIMEOUT_MS, photoRefsInCode, runSnippet } from '@lakar/exec';
 import { dtcgTokensJson, generateCode, parseDtcgTokens } from '@lakar/codegen';
 import { IconCatalog } from '@lakar/icons';
 import type { IconCatalogPort } from '@lakar/ports';
-import { iconRefs, parseCssVariables } from '@lakar/render';
+import { parseCssVariables } from '@lakar/render';
 import {
   ANIMATION_PRESETS,
   LAKAR_VERSION,
@@ -32,7 +32,7 @@ import {
   type LakarDocument,
   pageBoards,
 } from '@lakar/schema';
-import { freeNodesField } from './free-nodes.js';
+import { freeNodesField, rootIconRefs } from './free-nodes.js';
 import { RETIRED_SKILLS, SKILL_NAMES, SKILLS_DIR, listSkills, readSkill } from '@lakar/skills';
 import { z } from 'zod';
 import { CLUSTERS_HINT, ClustersBody, SCOPE_HINT, ScopeBody, analyzeClusters, analyzeColors, analyzeTypography, requireBoard } from './analyze.js';
@@ -83,7 +83,7 @@ const CSS_VARIABLES = { parse: parseCssVariables };
 const DTCG = { parse: parseDtcgTokens };
 
 /** Target respons tulis: sama dengan `targetOf` di server.ts (slug = nama). */
-const targetOf = (slug: string, doc: LakarDocument) => ({ slug, name: slug, boardIds: doc.pages.flatMap((p) => p.children.map((b) => b.id)) });
+const targetOf = (slug: string, doc: LakarDocument) => ({ slug, name: slug, boardIds: doc.pages.flatMap((p) => p.children.filter((b) => b.type === 'board').map((b) => b.id)) });
 
 /** Hint seragam untuk fitur yang hanya ada di lakard (render, jaringan, seleksi viewer). */
 const NEED_DAEMON_HINT = 'tool ini butuh lakard (render/jaringan/viewer); jalankan `lakard` lalu pakai MCP tanpa --server';
@@ -635,7 +635,7 @@ export class DocTransport {
           const before = resolveDocument(fresh);
           const after = resolveDocument(preview.doc);
           try {
-            for (const id of touchedBoards(before, after)) for (const r of iconRefs(findBoard(after, id)!)) this.#iconCatalog().canonical(r.lib, r.icon);
+            for (const id of touchedRoots(before, after)) for (const r of rootIconRefs(after, id)) this.#iconCatalog().canonical(r.lib, r.icon);
           } catch (e) {
             if (e instanceof LakarError) {
               throw new LakarError(e.code, e.message, { hint: [e.hint, NOT_COMMITTED].filter(Boolean).join('; '), retryable: e.retryable });
@@ -849,13 +849,13 @@ export class DocTransport {
             const preview = await transact(base, { sessionId: session.id, description: `${Verb}: ${step.description}` }, (tx) => applyOps(tx, step.ops));
             const before = resolveDocument(base);
             const after = resolveDocument(preview.doc);
-            for (const id of touchedBoards(before, after)) for (const r of iconRefs(findBoard(after, id)!)) this.#iconCatalog().canonical(r.lib, r.icon);
+            for (const id of touchedRoots(before, after)) for (const r of rootIconRefs(after, id)) this.#iconCatalog().canonical(r.lib, r.icon);
             return { ops: step.ops, description: `${Verb}: ${step.description}` };
           });
           // Board tersentuh untuk respons (paritas): hitung dari dokumen sebelum/sesudah commit.
           const before = resolveDocument(doc);
           const after = resolveDocument(outcome.doc);
-          for (const b of touchedBoards(before, after)) boards.add(b);
+          for (const b of touchedRoots(before, after)) boards.add(b);
           stack.pop();
           ds[other].push({ ops: outcome.inverse, description: step.description });
           ds.head = outcome.doc.rev;

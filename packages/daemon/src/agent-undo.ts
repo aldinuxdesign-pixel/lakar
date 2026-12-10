@@ -8,10 +8,10 @@
 // Route baru (AD-4, di bawah `/viewer/*`): `POST /viewer/undo` dan `POST /viewer/redo` dengan header sesi, body
 // `{steps?}`. Event Activity (`undo`/`redo`) dipancarkan hook `TOOL_ROUTES`, jadi viewer memuat ulang seperti execute.
 import type { FastifyInstance } from 'fastify';
-import { touchedBoards } from '@lakar/check';
+import { touchedRoots } from '@lakar/check';
+import { rootIconRefs } from './free-nodes.js';
 import { applyOps, transact, type DocumentLocks } from '@lakar/core';
-import { iconRefs } from '@lakar/render';
-import { LakarError, SESSION_HEADER, findBoard, resolveDocument, type DocOp, type HistoryEntry, type LakarDocument } from '@lakar/schema';
+import { LakarError, SESSION_HEADER, resolveDocument, type DocOp, type HistoryEntry, type LakarDocument } from '@lakar/schema';
 import { z } from 'zod';
 import { VIEWER_CLIENT, agentOf } from './events.js';
 import { roomCall, type RoomRegistry } from './rooms.js';
@@ -164,8 +164,8 @@ export function registerAgentUndoRoutes(app: FastifyInstance, { docs, store, doc
             if (committed.entry === null) throw new Error(`${dir}: op langkah tidak berefek`);
             const before = resolveDocument(doc);
             const after = resolveDocument(committed.doc);
-            const touched = touchedBoards(before, after);
-            for (const id of touched) for (const r of iconRefs(findBoard(after, id)!)) icons.canonical(r.lib, r.icon);
+            const touched = touchedRoots(before, after);
+            for (const id of touched) for (const r of rootIconRefs(after, id)) icons.canonical(r.lib, r.icon);
             await store.commit(slug, committed.doc, { ...committed.entry, ...authorOf(session) });
             docs.set(slug, committed.doc);
             // Tumpukan diperbarui per commit: gagal di langkah berikutnya tidak membuat rantai tidak sinkron.
@@ -186,7 +186,7 @@ export function registerAgentUndoRoutes(app: FastifyInstance, { docs, store, doc
           [dir === 'undo' ? 'undone' : 'redone']: done,
           boards: [...boards],
           available: { undo: ds.undo.length, redo: ds.redo.length },
-          target: { slug, name: slug, boardIds: doc.pages.flatMap((p) => p.children.map((b) => b.id)) },
+          target: { slug, name: slug, boardIds: doc.pages.flatMap((p) => p.children.filter((b) => b.type === 'board').map((b) => b.id)) },
         };
       });
       return reply.code(200).send({ ok: true, data });

@@ -13,7 +13,7 @@ import {
   SESSION_HEADER,
   SLUG_PATTERN,
   errorMessage,
-  findBoard,
+  findRoot,
   resolveDocument,
   type LakarDocument,
   type ResolvedDocument,
@@ -25,6 +25,7 @@ import type { FocusStore } from './focus.js';
 import type { Sessions } from './sessions.js';
 import type { DocStore } from './store.js';
 import { peekDocument } from './viewer.js';
+import { boardLike } from './free-nodes.js';
 
 export type SelectionEntry = { addresses: string[]; origin?: string; updatedAt: string };
 
@@ -215,11 +216,11 @@ export function registerSelectionRoutes(app: FastifyInstance, { docs, store, ses
     if (first.nodes.length) {
       const forMeasure = resolved ?? resolveDocument(stored);
       for (const boardId of new Set(first.nodes.map((n) => n.boardId))) {
-        const board = findBoard(forMeasure, boardId);
-        if (!board) continue;
+        const root = findRoot(forMeasure, boardId)?.root;
+        if (!root) continue;
         try {
-          assertIcons(board);
-          const m = await render.measure(forMeasure, boardId, { allowGlyphs: glyphScan(board).allowGlyphs });
+          assertIcons(root);
+          const m = await render.measure(forMeasure, boardId, { allowGlyphs: glyphScan(boardLike(root)).allowGlyphs });
           measured.set(boardId, boundsMap(boardId, m));
         } catch (err) {
           const code = err instanceof LakarError ? err.code : 'EXEC_ERROR';

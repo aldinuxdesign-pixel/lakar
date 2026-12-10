@@ -1,7 +1,8 @@
 // Node bebas (v20, spec-free-canvas-nodes): anak non-board halaman. Daftar board (list_boards, check, ekspor
 // board) tetap hanya board; respons yang menyebut isi halaman menambah field `freeNodes` (AD-4: hanya menambah
 // field) — dihilangkan bila halaman tidak punya node bebas, jadi respons dokumen lama tidak berubah.
-import type { ResolvedDocument } from '@lakar/schema';
+import type { ResolvedBoardNode, ResolvedDocument } from '@lakar/schema';
+import { iconRefs } from '@lakar/render';
 
 export type FreeNodeInfo = { id: string; name: string; type: string; page: string; x: number; y: number; width?: number; height?: number };
 
@@ -36,7 +37,21 @@ export function freeNodesField(doc: Pick<ResolvedDocument, 'pages'>): { freeNode
  * Anak halaman sebagai "board" untuk penelusur berbasis board (glyph, ikon, aset): board apa adanya; node bebas
  * dibungkus board semu satu anak (tanpa ukuran) — render sendiri me-mount node bebas tanpa pembungkus ini.
  */
-export function boardLike<B extends { type: string; id: string; name: string }>(root: B): Extract<B, { type: 'board' }> {
-  if (root.type === 'board') return root as Extract<B, { type: 'board' }>;
-  return { type: 'board', id: root.id, name: root.name, x: 0, y: 0, width: 0, height: 'hug', children: [root] } as unknown as Extract<B, { type: 'board' }>;
+type PageRoot = ResolvedDocument['pages'][number]['children'][number];
+
+export function boardLike(root: PageRoot): ResolvedBoardNode {
+  if (root.type === 'board') return root;
+  return { type: 'board', id: root.id, name: root.name, x: 0, y: 0, width: 0, height: 'hug', children: [root] } as unknown as ResolvedBoardNode;
+}
+
+/** Board semu/nyata untuk akar halaman `rootId` (board atau node bebas), atau undefined. */
+export function boardLikeRoot(doc: Pick<ResolvedDocument, 'pages'>, rootId: string): ResolvedBoardNode | undefined {
+  for (const p of doc.pages) for (const r of p.children) if (r.id === rootId) return boardLike(r);
+  return undefined;
+}
+
+/** Referensi ikon di akar halaman `rootId` (board apa adanya; node bebas lewat pembungkus semu). */
+export function rootIconRefs(doc: Pick<ResolvedDocument, 'pages'>, rootId: string): ReturnType<typeof iconRefs> {
+  const root = boardLikeRoot(doc, rootId);
+  return root ? iconRefs(root) : [];
 }

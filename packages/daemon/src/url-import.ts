@@ -7,7 +7,7 @@
 // nama = name ?? <title> ?? host, posisi default kanan board terakhir +80, screen default dari lebar.
 // Fetch berjalan di luar kunci dokumen (I/O lama); validasi halaman/slug diulang di dalam kunci.
 import type { FastifyInstance } from 'fastify';
-import { touchedBoards } from '@lakar/check';
+import { touchedRoots } from '@lakar/check';
 import { applyOps, transact } from '@lakar/core';
 import { LakarError, OPS_MAX, SESSION_HEADER, SLUG_PATTERN, resolveDocument, type DocOp } from '@lakar/schema';
 import { z } from 'zod';
@@ -169,7 +169,7 @@ async function commitUrlImport(opts: UrlImportRoutesOptions, slug: string, body:
       refs: r.refs,
       nodeId: r.refs[ROOT_REF]!,
       boardId: r.refs[BOARD_REF]!,
-      boards: touchedBoards(doc, resolveDocument(r.doc)),
+      boards: touchedRoots(doc, resolveDocument(r.doc)),
       report: imported.report,
       page: { url: body.url, finalUrl: page.finalUrl, ...(page.title ? { title: page.title } : {}) },
     };
@@ -200,7 +200,7 @@ async function commitUrlImport(opts: UrlImportRoutesOptions, slug: string, body:
     }
     const committed = await transact(current, { sessionId: actor.sessionId, description }, (tx) => applyOps(tx, ops));
     const entry = committed.entry!;
-    const boards = touchedBoards(doc, resolveDocument(committed.doc));
+    const boards = touchedRoots(doc, resolveDocument(committed.doc));
     await opts.store.commit(slug, committed.doc, { ...entry, ...authorOf(actor) });
     opts.docs.set(slug, committed.doc);
     if (actor.session) opts.agentSteps?.onAgentWrite(actor.session, committed.doc.id, current.rev, committed.doc.rev, committed.inverse, description);
@@ -256,7 +256,7 @@ export function registerUrlImportRoutes(app: FastifyInstance, opts: UrlImportRou
         report: r.report,
         page: r.page,
         // Target tulis (spec-agent-open-doc), sama dengan execute/paste.
-        target: { slug, name: slug, boardIds: r.doc.pages.flatMap((p) => p.children.map((b) => b.id)) },
+        target: { slug, name: slug, boardIds: r.doc.pages.flatMap((p) => p.children.filter((b) => b.type === 'board').map((b) => b.id)) },
       },
     });
   });

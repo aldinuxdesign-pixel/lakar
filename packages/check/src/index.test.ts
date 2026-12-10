@@ -11,6 +11,7 @@ import {
   isEmojiGrapheme,
   leadingIconGlyph,
   touchedBoards,
+  touchedRoots,
 } from './index.js';
 import type { BoardMeasure, NodeBounds, TextMeasure } from '@lakar/ports';
 import type { ResolvedBoardNode, ResolvedDocument } from '@lakar/schema';
@@ -976,6 +977,23 @@ describe('touchedBoards / changedNodeIds', () => {
     const b = structuredClone(a);
     (b.pages[0]!.children[1] as ResolvedBoardNode).children.reverse();
     expect(changedNodeIds(a, b, ['Bbbbbbb2'])).toEqual(['Rrrrrr02', 'Tttttt02']);
+  });
+
+  it('node bebas v20 tercatat touchedRoots, tetapi touchedBoards tetap khusus board', () => {
+    const a = two();
+    const b = structuredClone(a);
+    b.pages[0]!.children.push({ type: 'rect', id: 'Ffffff01', name: 'Free', position: 'absolute', x: 900, y: 20, width: 10, height: 10 } as never);
+    expect(touchedBoards(a, b)).toEqual([]);
+    expect(touchedRoots(a, b)).toEqual(['Ffffff01']);
+    const c = structuredClone(b);
+    c.pages[0]!.children.at(-1)!.x = 920;
+    expect(touchedRoots(b, c)).toEqual(['Ffffff01']);
+    expect(touchedRoots(b, structuredClone(b))).toEqual([]);
+    const framed = structuredClone(b);
+    framed.pages[0]!.children.push({ type: 'frame', id: 'Ffffff02', name: 'Free frame', position: 'absolute', x: 900, y: 80, layout: 'column', children: [{ type: 'text', id: 'Tfffff02', name: 'T', content: 'A', size: 12 }] } as never);
+    const edited = structuredClone(framed);
+    (((edited.pages[0]!.children.at(-1) as { children?: { content?: string }[] }).children ?? [])[0] ?? {}).content = 'B';
+    expect(changedNodeIds(framed, edited, ['Ffffff02'])).toEqual(['Tfffff02']);
   });
 });
 

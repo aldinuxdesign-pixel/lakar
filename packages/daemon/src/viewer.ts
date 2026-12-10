@@ -168,7 +168,7 @@ export const summarize = (slug: string, doc: LakarDocument, mtimeMs: number): Vi
   firstBoardId: doc.pages.flatMap((p) => p.children).find((c) => c.type === 'board')?.id ?? null,
 });
 
-const boardIdsOf = (doc: LakarDocument) => doc.pages.flatMap((p) => p.children.map((b) => b.id));
+const boardIdsOf = (doc: LakarDocument) => doc.pages.flatMap((p) => p.children.filter((b) => b.type === 'board').map((b) => b.id));
 
 /**
  * Klien penulis entri riwayat: `client` yang tercatat di entri (execute sejak aplikasi 11), lalu sesi yang masih

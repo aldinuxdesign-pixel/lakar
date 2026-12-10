@@ -35,7 +35,7 @@ function nodeIndex(root: { pages: readonly { children: readonly unknown[] }[] })
   for (const p of root.pages) for (const b of p.children) walk(b as never);
   return m;
 }
-const firstBoardId = (doc: ResolvedDocument): string | undefined => doc.pages.find((p) => p.children.length)?.children[0]?.id as string | undefined;
+const firstBoardId = (doc: ResolvedDocument): string | undefined => doc.pages.flatMap((p) => p.children).find((b) => (b as { type?: string }).type === 'board')?.id as string | undefined;
 const canonKind = (t: Transition | undefined): Transition['kind'] => (t?.kind === 'slide' ? 'slideIn' : (t?.kind ?? 'instant'));
 
 function PresentBoard({ doc, boardId, zoom, hidden, onReady }: { doc: ResolvedDocument; boardId: string; zoom: 'fit' | 'fill' | 'full'; hidden?: boolean; onReady?: (() => void) | undefined }) {
@@ -43,7 +43,7 @@ function PresentBoard({ doc, boardId, zoom, hidden, onReady }: { doc: ResolvedDo
   const [error, setError] = useState<string>();
   const [measured, setMeasured] = useState<number>();
   const [scale, setScale] = useState(1);
-  const board = doc.pages.flatMap((p) => p.children).find((b) => (b as { id: string }).id === boardId) as { id: string; width: number; height: number | 'hug' } | undefined;
+  const board = doc.pages.flatMap((p) => p.children).find((b) => (b as { id: string }).id === boardId && (b as { type?: string }).type === 'board') as { id: string; width: number; height: number | 'hug' } | undefined;
   const bh = isNum(board?.height) ? board.height : measured;
   useEffect(() => {
     if (!board) return;
@@ -199,7 +199,7 @@ export function PresentView({ slug, flowId, onExit }: { slug: string; flowId?: s
     return () => { stage.removeEventListener('click', onClick); stage.removeEventListener('pointerdown', onDown); stage.removeEventListener('pointermove', onMove); stage.removeEventListener('pointerup', onUp); stage.removeEventListener('pointercancel', onUp); stage.removeEventListener('pointerover', onOver); stage.removeEventListener('pointerout', onOut); };
   }, [resolved, current, go]);
 
-  const orderedIds = useCallback(() => resolved ? resolved.pages.flatMap((p) => p.children).map((b) => (b as { id: string }).id) : [], [resolved]);
+  const orderedIds = useCallback(() => resolved ? resolved.pages.flatMap((p) => p.children).filter((b) => (b as { type?: string }).type === 'board').map((b) => (b as { id: string }).id) : [], [resolved]);
   const keyInteraction = useCallback((key: string): Interaction | undefined => {
     if (!current || !indexRef.current) return undefined;
     const root = indexRef.current.resolved.get(current.boardId) as (NodeEntry & { id: string; children?: unknown[]; slots?: Record<string, unknown[]> }) | undefined;
