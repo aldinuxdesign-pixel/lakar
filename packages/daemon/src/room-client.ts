@@ -36,6 +36,21 @@ export type ServerMessage =
   | { type: 'locked'; peerId?: string; by?: string; nodeIds: string[] }
   | { type: 'unlocked'; peerId: string; nodeIds: string[] };
 
+/** `detailCode` penolakan ops karena node sedang di-lock peer lain (viewer memetakannya ke teks UI). */
+export const NODE_LOCKED_DETAIL = 'NODE_LOCKED';
+/** Batas lock per peer yang disimpan (payload jaringan tidak dipercaya). */
+const PEER_LOCKS_MAX = 500;
+
+/** ID node valid dari daftar mentah jaringan: string non-kosong ≤200 karakter, unik, dibatasi `PEER_LOCKS_MAX`. */
+const cleanIds = (raw: unknown): string[] =>
+  Array.isArray(raw) ? [...new Set(raw.filter((id): id is string => typeof id === 'string' && id.length > 0 && id.length <= 200))].slice(0, PEER_LOCKS_MAX) : [];
+
+/** Salinan peer dengan `locks` bersih (tanpa field bila kosong). */
+const withLocks = (peer: RoomPeer, locks: string[]): RoomPeer => {
+  const { locks: _old, ...rest } = peer;
+  return locks.length ? { ...rest, locks } : rest;
+};
+
 /** Kode close WS: token tak dikenal/salah (CLOSE_BAD_TOKEN di @lakar/sync). */
 const CLOSE_BAD_TOKEN = 4001;
 
@@ -288,7 +303,7 @@ export class RoomClient implements DocTransportBackend {
         this.#replica = { doc, rev: msg.rev };
         this.#peerId = msg.peerId;
         this.#peers.clear();
-        for (const p of msg.peers) this.#peers.set(p.peerId, p);
+        for (const p of msg.peers) this.#peers.set(p.peerId, withLocks(p, cleanIds(p.locks)));
         this.#connected = true;
         this.#attempt = 0;
         this.#opts.hooks?.onDoc?.(doc, prevDoc);
@@ -404,17 +419,21 @@ export class RoomClient implements DocTransportBackend {
           const pending = this.#pending;
           this.#pending = undefined;
           pending.reject(
-            new LakarError('CONFLICT', `ops menyentuh node yang sedang di-lock peer ${msg.by} (${msg.nodeIds.join(', ')})`, {
+            new LakarError('CONFLICT', `ops menyentuh node yang sedang di-lock peer ${msg.by} (${cleanIds(msg.nodeIds).join(', ')})`, {
               hint: 'lock bersifat sementara (TTL 2 detik); ulangi sebentar lagi',
               retryable: true,
+              detailCode: NODE_LOCKED_DETAIL,
             }),
           );
           this.#pump();
+          return;
         }
+        // Bentuk siaran (`peerId`, tanpa `by`): peer lain mulai mengedit node ini → simpan di `locks` peer itu.
+        if (msg.by === undefined) this.#updateLocks(msg.peerId, msg.nodeIds, true);
         return;
       }
       case 'peer_join':
-        this.#peers.set(msg.peer.peerId, msg.peer);
+        this.#peers.set(msg.peer.peerId, withLocks(msg.peer, cleanIds(msg.peer.locks)));
         this.#opts.hooks?.onPeers?.([...this.#peers.values()], this.#connected);
         return;
       case 'peer_leave':
@@ -428,10 +447,27 @@ export class RoomClient implements DocTransportBackend {
         return;
       }
       case 'unlocked':
+        this.#updateLocks(msg.peerId, msg.nodeIds, false);
         return;
       default:
         return;
     }
+  }
+
+  /**
+   * Tambah/lepas lock node milik peer lain (siaran `locked`/`unlocked`) lalu kabari `onPeers`. Peer tak dikenal,
+   * diri sendiri, atau tanpa perubahan → diam (tidak ada event peers kosong).
+   */
+  #updateLocks(peerId: unknown, nodeIds: unknown, add: boolean): void {
+    if (typeof peerId !== 'string' || peerId === this.#peerId) return;
+    const peer = this.#peers.get(peerId);
+    if (!peer) return;
+    const ids = cleanIds(nodeIds);
+    const prev = peer.locks ?? [];
+    const next = add ? [...new Set([...prev, ...ids])].slice(0, PEER_LOCKS_MAX) : prev.filter((id) => !ids.includes(id));
+    if (next.length === prev.length && next.every((id, i) => id === prev[i])) return;
+    this.#peers.set(peerId, withLocks(peer, next));
+    this.#opts.hooks?.onPeers?.([...this.#peers.values()], this.#connected);
   }
 
   /** Tolak commit di udara + antrean (koneksi putus, fatal, atau klien ditutup). Idempotent. */

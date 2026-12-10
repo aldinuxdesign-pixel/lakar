@@ -10386,6 +10386,11 @@ button.peer-chip:focus-visible {
   pointer-events: none;
   outline: 1.5px solid var(--who);
 }
+/* Node yang sedang diedit peer (lock sync server): outline lebih tebal + rona tipis warna peer. */
+.peer-selection.locked {
+  outline-width: 2px;
+  background: color-mix(in srgb, var(--who) 8%, transparent);
+}
 .peer-selection-tag {
   position: absolute;
   transform: translateY(-100%);

@@ -130,8 +130,8 @@ export function useCanvasEdit({
   externalHover,
   peerSelections,
 }: {
-  /** Seleksi peer room lain (ala Figma): outline + tag nama warna peer; tidak bisa diklik. */
-  peerSelections?: readonly { key: string; name: string; color: string; ids: readonly string[] }[] | undefined;
+  /** Seleksi peer room lain (ala Figma): outline + tag nama warna peer; tidak bisa diklik. `locks` = node yang sedang diedit peer. */
+  peerSelections?: readonly { key: string; name: string; color: string; ids: readonly string[]; locks?: readonly string[] }[] | undefined;
   /** Sorotan dari luar canvas (hover baris Layers): digambar seperti hover canvas bila layer itu tidak terpilih. */
   externalHover?: string | undefined;
   /** Commit Alt+drag (op `duplicate` ber-`ref` dup0…): salinan terpilih sesudah sukses; rev commit atau undefined. */
@@ -1039,18 +1039,22 @@ export function useCanvasEdit({
       : { left: cam.x + m.at * cam.z, top: cam.y + ((m.from + m.to) / 2) * cam.z };
   const overlay: ReactNode[] = [];
   // Seleksi peer digambar lebih dulu (di bawah seleksi kita). Satu outline per node, tag nama di node pertama.
+  // Node yang di-lock peer (sedang diedit) didahulukan: outline tebal dan tag "editing" menempel di sana.
   for (const p of peerSelections ?? []) {
+    const locked = new Set(p.locks ?? []);
+    const ids = [...locked, ...p.ids.filter((id) => !locked.has(id))];
     let tagged = false;
-    for (const id of p.ids) {
+    for (const id of ids) {
       const b = boxOf(id);
       if (!b) continue;
       const s = scr(b);
-      overlay.push(<div key={`peer:${p.key}:${id}`} className={`peer-selection ${p.color}`} style={s} aria-hidden="true" />);
+      const isLocked = locked.has(id);
+      overlay.push(<div key={`peer:${p.key}:${id}`} className={`peer-selection ${p.color}${isLocked ? ' locked' : ''}`} style={s} aria-hidden="true" />);
       if (!tagged) {
         tagged = true;
         overlay.push(
           <span key={`peer-tag:${p.key}`} className={`peer-selection-tag ${p.color}`} style={{ left: s.left, top: s.top }} aria-hidden="true">
-            {p.name}
+            {isLocked ? `${p.name} · editing` : p.name}
           </span>,
         );
       }

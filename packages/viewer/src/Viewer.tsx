@@ -98,7 +98,7 @@ import { AddLayerButton, IconPicker, Toast, type ToastState } from './AddLayer';
 import { api, ApiError, errorText, OfflineError, type FontFamily, type HistoryEntry, type ImportUrlBody, type InspectResult } from './api';
 import { Canvas, type CanvasPeer, type CanvasTool, type CanvasPreview, type CanvasView, type Focus, type Highlight, type InsertPoint } from './Canvas';
 import { peerViews, useRoomPeers } from './rooms';
-import { onPage, parsePresence, spotlightPeer, type ViewRect } from './collab';
+import { lockConflict, lockedText, lockOwners, onPage, parsePresence, spotlightPeer, type LockOwner, type ViewRect } from './collab';
 import type { PathEditPanel } from './pathTools';
 import { measuredBoards, withHeight } from './boardHeight';
 import { nextLayerName, layerNamer, renameEnvelope } from './layerNames';
@@ -138,6 +138,9 @@ import type { CommentThread } from './api';
 
 /** Interval minimum siaran presence room (collab story 5): kursor+seleksi ≈ 20 Hz dengan trailing send. */
 const PRESENCE_THROTTLE_MS = 50;
+/** `detailCode` daemon untuk ops yang ditolak karena node sedang di-lock peer room (NODE_LOCKED_DETAIL di room-client). */
+const NODE_LOCKED = 'NODE_LOCKED';
+const isNodeLocked = (e: unknown): boolean => e instanceof ApiError && e.code === 'CONFLICT' && e.extra.detailCode === NODE_LOCKED;
 /** Lama cursor chat tetap tampil di peer sesudah Enter. */
 const CHAT_LINGER_MS = 4000;
 /** Maks. chip peer di topbar sebelum sisanya digulung menjadi "+N". */
@@ -863,11 +866,16 @@ export function Viewer({ slug }: { slug: string }) {
     () =>
       roomPeers.flatMap((p) => {
         const pr = peerPresence.get(p.peerId) ?? {};
-        if (!onPage(pr, pageId)) return [];
-        return [{ peerId: p.peerId, name: p.name, kind: p.kind, color: p.color, ...(pr.cursor ? { cursor: pr.cursor } : {}), ...(pr.selection?.length ? { selection: pr.selection } : {}), ...(pr.chat ? { chat: pr.chat } : {}) }];
+        const base = { peerId: p.peerId, name: p.name, kind: p.kind, color: p.color, ...(p.locks?.length ? { locks: p.locks } : {}) };
+        // Peer di halaman lain: hanya lock-nya (agen bisa mengedit node di halaman ini tanpa melihatnya).
+        if (!onPage(pr, pageId)) return p.locks?.length ? [base] : [];
+        return [{ ...base, ...(pr.cursor ? { cursor: pr.cursor } : {}), ...(pr.selection?.length ? { selection: pr.selection } : {}), ...(pr.chat ? { chat: pr.chat } : {}) }];
       }),
     [roomPeers, peerPresence, pageId],
   );
+  // Lock node milik peer (sync server): edit lokal pada node itu ditahan sebelum dikirim, dengan toast nama editornya.
+  const lockOwnersRef = useRef<ReadonlyMap<string, LockOwner>>(new Map());
+  lockOwnersRef.current = useMemo(() => lockOwners(roomPeers), [roomPeers]);
   // Presence lokal (kursor, seleksi, halaman, area tampil, chat, spotlight) disiarkan maks. ~20 Hz; timer
   // trailing menjamin keadaan terakhir terkirim. `push` menggabungkan patch ke keadaan terakhir.
   type LocalPresence = { cursor: { x: number; y: number } | undefined; view: ViewRect | undefined; chat: string | undefined; spotlight: boolean };
@@ -1091,6 +1099,15 @@ export function Viewer({ slug }: { slug: string }) {
   /** Satu permintaan ops (AD-7): sukses → invers ke tumpukan undo, dokumen dimuat ulang; gagal → toast, undefined. */
   const applyEdit = useCallback(
     (ops: DocOp[], description: string, onError?: (error: unknown) => void) => {
+      const owner = lockConflict(ops, lockOwnersRef.current);
+      if (owner) {
+        const e = new ApiError('CONFLICT', lockedText(owner.name), '', 409, { detailCode: NODE_LOCKED });
+        onError?.(e);
+        setToast(e.message);
+        // Pratinjau gestur dikembalikan ke dokumen terakhir.
+        loadDoc(true);
+        return Promise.resolve(undefined);
+      }
       editing.current++;
       return api.applyOps(slug, ops, description).then(
         (r) => {
@@ -1102,7 +1119,7 @@ export function Viewer({ slug }: { slug: string }) {
         (e) => {
           editing.current--;
           onError?.(e);
-          setToast(e instanceof ApiError ? failureText(e.message, e.hint) : errorText(e));
+          setToast(isNodeLocked(e) ? lockedText(undefined) : e instanceof ApiError ? failureText(e.message, e.hint) : errorText(e));
           loadDoc(true);
           return undefined;
         },
@@ -1184,8 +1201,9 @@ export function Viewer({ slug }: { slug: string }) {
           stepping.current = false;
           // Langkah gagal: sisa antrean dibuang supaya undo tidak berlanjut melewati entri yang dibuang/dikembalikan.
           pendingSteps.current = [];
-          // Invers ditolak daemon (4xx, mis. NOT_FOUND) → entri dibuang; offline/5xx → entri dikembalikan.
-          const transient = !(e instanceof ApiError) || e.status >= 500;
+          // Invers ditolak daemon (4xx, mis. NOT_FOUND) → entri dibuang; offline/5xx atau node sedang di-lock peer
+          // (sementara) → entri dikembalikan.
+          const transient = !(e instanceof ApiError) || e.status >= 500 || isNodeLocked(e);
           setStacks(settleStep(stacks.current, dir, entry, { ok: false, transient }));
           // Ditolak permanen (4xx, mis. agen menghapus target, AD-8): toast desain "Undo skipped" (liveChanges.ts).
           const skipped = undoSkippedFor(
@@ -1197,7 +1215,7 @@ export function Viewer({ slug }: { slug: string }) {
             lastAgentLabel(viewsRef.current, entry.at),
           );
           if (skipped) setUndoSkipped({ key: Date.now(), ...skipped });
-          else setToast(`Couldn't ${dir}: ${errorText(e)}`);
+          else setToast(isNodeLocked(e) ? `Couldn't ${dir}: ${lockedText(undefined)}` : `Couldn't ${dir}: ${errorText(e)}`);
           loadDoc(true);
         },
       );
