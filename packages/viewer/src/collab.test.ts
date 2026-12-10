@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CHAT_MAX, followCam, onPage, parsePresence, PRESENCE_SELECTION_MAX, sameCam, spotlightPeer, viewOf } from './collab.js';
+import { CHAT_MAX, followCam, lockConflict, lockedText, lockOwners, onPage, opTargets, parsePresence, PRESENCE_SELECTION_MAX, sameCam, spotlightPeer, viewOf } from './collab.js';
 
 const clamp = (z: number) => Math.min(8, Math.max(0.05, z));
 
@@ -71,5 +71,47 @@ describe('spotlightPeer', () => {
     expect(spotlightPeer(['c', 'b', 'a'], presence, undefined)).toBe('b');
     expect(spotlightPeer(['b', 'a'], presence, 'b')).toBe('a');
     expect(spotlightPeer(['c'], presence, undefined)).toBeUndefined();
+  });
+});
+
+describe('peer locks', () => {
+  const peers = [
+    { peerId: 'p1', name: 'Rina', color: 'pink', locks: ['A', 'B'] },
+    { peerId: 'p2', name: 'Agent', color: 'agent', locks: ['B', 'I'] },
+    { peerId: 'p3', name: 'Idle', color: 'violet' },
+  ];
+
+  it('maps each locked node to its first owner', () => {
+    const owners = lockOwners(peers);
+    expect([...owners.keys()]).toEqual(['A', 'B', 'I']);
+    expect(owners.get('B')).toEqual({ peerId: 'p1', name: 'Rina', color: 'pink' });
+    expect(owners.get('I')?.name).toBe('Agent');
+  });
+
+  it('collects the nodes ops change, including the outer instance of a composite address', () => {
+    expect(
+      opTargets([
+        { op: 'update', id: 'A', patch: {} },
+        { op: 'update', id: 'I/x/y', patch: {} },
+        { op: 'add', parentId: 'F', node: {}, ref: 'n' },
+        { op: 'update', id: '@n', patch: {} },
+        { op: 'setTokens', tokens: {} },
+        { op: 'remove', id: 'A' },
+      ]),
+    ).toEqual(['A', 'I/x/y', 'I']);
+  });
+
+  it('finds the peer that blocks an edit', () => {
+    const owners = lockOwners(peers);
+    expect(lockConflict([{ op: 'update', id: 'Z', patch: {} }], owners)).toBeUndefined();
+    expect(lockConflict([{ op: 'update', id: 'I/n', patch: {} }], owners)?.name).toBe('Agent');
+    expect(lockConflict([{ op: 'move', id: 'A', parentId: null }], owners)?.peerId).toBe('p1');
+    expect(lockConflict([{ op: 'update', id: 'A', patch: {} }], new Map())).toBeUndefined();
+  });
+
+  it('names the editor in the toast', () => {
+    expect(lockedText('Rina')).toBe('Rina is editing this layer. Try again in a moment.');
+    expect(lockedText('  ')).toBe('Someone is editing this layer. Try again in a moment.');
+    expect(lockedText(undefined)).toMatch(/^Someone /);
   });
 });

@@ -136,7 +136,15 @@ export type IconResult = { lib: string; icon: string; title?: string; aliasOf?: 
 /** Hasil operasi halaman (`/viewer/docs/:slug/pages…`). */
 export type PageResult = { slug: string; rev: number; pageId: string };
 /** Peer room (story 5): `kind` membedakan chip bulat (human) dan kotak (agent) di title bar. */
-export type RoomPeer = { peerId: string; name: string; kind: 'human' | 'agent'; access: 'edit' | 'view'; presence?: unknown };
+export type RoomPeer = {
+  peerId: string;
+  name: string;
+  kind: 'human' | 'agent';
+  access: 'edit' | 'view';
+  presence?: unknown;
+  /** Node yang sedang di-lock peer ini (lock advisory sync server, TTL pendek selama peer mengedit). */
+  locks?: string[];
+};
 /** Hasil `POST /viewer/rooms/join`. */
 export type RoomJoin = { slug: string; server: string; name: string; rev: number; peers: number; connected: boolean };
 /** Hasil `GET /viewer/rooms/:slug/peers`. */

@@ -1,6 +1,7 @@
 // Logika murni presence ala Figma di room `@lakar/sync`: sanitasi payload presence peer (datang dari jaringan,
 // tidak dipercaya), kamera untuk mengikuti viewport peer (Follow), deteksi peer yang sedang Spotlight, dan
-// pemfilteran kursor/seleksi peer ke halaman yang sedang dilihat.
+// pemfilteran kursor/seleksi peer ke halaman yang sedang dilihat, serta lock node milik peer (sync server).
+import type { DocOp } from '@lakar/schema';
 
 /** Kotak di koordinat dokumen (x, y kiri-atas). */
 export type ViewRect = { x: number; y: number; w: number; h: number };
@@ -81,3 +82,43 @@ export const sameCam = (a: { x: number; y: number; z: number }, b: { x: number; 
 export function spotlightPeer(peerIds: readonly string[], presence: Readonly<Record<string, unknown>>, self: string | undefined): string | undefined {
   return peerIds.find((id) => id !== self && parsePresence(presence[id]).spotlight === true);
 }
+
+/** Pemilik lock satu node: peer lain yang sedang mengedit node itu (lock advisory sync server, TTL pendek). */
+export type LockOwner = { peerId: string; name: string; color: string };
+
+/** Peta node → peer pemegang lock. Satu node di-lock dua peer (seharusnya tidak terjadi) → peer pertama menang. */
+export function lockOwners(peers: readonly (LockOwner & { locks?: readonly string[] | undefined })[]): Map<string, LockOwner> {
+  const out = new Map<string, LockOwner>();
+  for (const p of peers) {
+    for (const id of p.locks ?? []) if (!out.has(id)) out.set(id, { peerId: p.peerId, name: p.name, color: p.color });
+  }
+  return out;
+}
+
+/**
+ * Node yang diubah langsung oleh ops (`id` op), sama dengan yang dicek lock server. Alamat komposit
+ * `<instance>/<node>` ikut menyertakan instance terluarnya; ref lokal `@…` (node baru) dilewati.
+ */
+export function opTargets(ops: readonly DocOp[]): string[] {
+  const out = new Set<string>();
+  for (const op of ops) {
+    if (!('id' in op) || typeof op.id !== 'string' || op.id.startsWith('@')) continue;
+    out.add(op.id);
+    const head = op.id.split('/')[0]!;
+    if (head !== op.id) out.add(head);
+  }
+  return [...out];
+}
+
+/** Peer pertama yang memegang lock pada node yang diubah ops; undefined = aman dikirim. */
+export function lockConflict(ops: readonly DocOp[], owners: ReadonlyMap<string, LockOwner>): LockOwner | undefined {
+  if (owners.size === 0) return undefined;
+  for (const id of opTargets(ops)) {
+    const owner = owners.get(id);
+    if (owner) return owner;
+  }
+  return undefined;
+}
+
+/** Teks toast saat edit ditahan karena node sedang diedit peer lain (nama tak dikenal → "Someone"). */
+export const lockedText = (name: string | undefined): string => `${name?.trim() || 'Someone'} is editing this layer. Try again in a moment.`;

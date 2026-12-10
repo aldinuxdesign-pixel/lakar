@@ -43,7 +43,11 @@ const seedPeers = (slug: string) =>
   api.listRoomPeers(slug).then(
     (r) => {
       // Bisa saja state diisi event `peers` selama fetch — yang lebih baru (hasil fetch) tetap menang karena `self` ikut.
-      setState(slug, { joined: true, connected: r.connected, peers: r.peers, presence: {}, ...(r.self !== undefined ? { self: r.self } : {}) });
+      // Presence terakhir tiap peer ikut di daftar `/peers` — tanpa ini kursor/seleksi peer yang diam tidak tampil
+      // sampai ia bergerak lagi.
+      const presence: Record<string, unknown> = {};
+      for (const p of r.peers) if (p.presence !== undefined) presence[p.peerId] = p.presence;
+      setState(slug, { joined: true, connected: r.connected, peers: r.peers, presence, ...(r.self !== undefined ? { self: r.self } : {}) });
     },
     () => {
       // Room tidak lagi digabung (leave di jendela lain / daemon restart): buang state supaya chip hantu hilang.

@@ -464,6 +464,8 @@ export type CanvasPeer = {
   selection?: readonly string[];
   /** Cursor chat peer (gelembung di bawah kursornya). */
   chat?: string;
+  /** Node yang sedang diedit peer (lock sync server): outline tebal + tag "editing"; tetap tampil dari halaman lain. */
+  locks?: readonly string[];
 };
 
 /** Kursor peer room: pointer + tag nama warna peer; posisi meluncur (`useGlide`) seperti kursor agen. */
@@ -932,7 +934,10 @@ export function Canvas({
     onPanel: onPathEdit,
   });
   const pathMode = paths.editingId !== undefined || paths.penDrawing;
-  const peerSel = useMemo(() => peers?.flatMap((p) => (p.selection?.length ? [{ key: p.peerId, name: p.name, color: p.color, ids: p.selection }] : [])), [peers]);
+  const peerSel = useMemo(
+    () => peers?.flatMap((p) => (p.selection?.length || p.locks?.length ? [{ key: p.peerId, name: p.name, color: p.color, ids: p.selection ?? [], locks: p.locks ?? [] }] : [])),
+    [peers],
+  );
   const edit = useCanvasEdit({
     section: ref,
     cam,
