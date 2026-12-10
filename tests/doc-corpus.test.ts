@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { beginTransaction, migrateDocument, parseDocument } from '../packages/core/src/index.ts';
 import { expandInstances, HTML_TAGS, instanceIssues, NODE_TYPES, resolveDocument, resolveTokens, SCHEMA_VERSION, SVG_PRESENTATION_ATTRS, TOKEN_TYPES, type BoardNode, type LakarDocument, type ResolvedBoardNode } from '../packages/schema/src/index.ts';
-import { boardsOf, loadDocCorpus, missingVersions, type CorpusDoc } from './support/doc-corpus.ts';
+import { boardsOf, loadDocCorpus, missingVersions, pageRootsOf, type CorpusDoc } from './support/doc-corpus.ts';
 
 const corpus = loadDocCorpus();
 
@@ -98,6 +98,13 @@ describe('korpus dokumen: migrasi, validasi, resolveDocument', () => {
     const boards = boardsOf(doc);
     expect(boards.length).toBe(doc.pages.reduce((n, p) => n + p.children.length, 0));
     expect(new Set(boards.map((b) => b.page))).toEqual(new Set(doc.pages.map((p) => p.name)));
+  });
+
+  it('pageRootsOf memuat node bebas v20 sedangkan boardsOf tetap khusus board', () => {
+    const d = corpus.find((x) => x.version === 20 && x.name === 'free-nodes')!;
+    const doc = parseDocument(d.raw);
+    expect(pageRootsOf(doc).map((b) => b.id)).toEqual(expect.arrayContaining(['Board001', 'FreeRect', 'FreeCard']));
+    expect(boardsOf(doc).map((b) => b.id)).toEqual(['Board001']);
   });
 
   it('migrasi tidak memutasi raw fixture', () => {

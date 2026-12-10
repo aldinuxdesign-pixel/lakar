@@ -67,12 +67,11 @@ function glyphsFor(doc: LakarDocument, nodeId: string): IconGlyph[] {
   return catalog.glyphs([...refs.values()]);
 }
 
-// Hanya board: `ParityCase` butuh lebar tetap, sedangkan node bebas di halaman (v20) bisa ber-lebar hug. Keluaran
-// Flutter node bebas dijaga snapshot codegen `v20-free-nodes.flutter.txt`.
+// Semua akar halaman: board dan node bebas v20. Harness Flutter memberi ruang layout lapang untuk akar hug;
+// PNG tetap diambil dari RepaintBoundary widget sehingga ukurannya intrinsik seperti screenshot elemen Chromium.
 const cases: Case[] = docs.flatMap(({ label, doc }) =>
   doc.pages
     .flatMap((p) => p.children)
-    .filter((b) => b.type === 'board')
     .map((b) => ({ id: '', label: `${label} ${b.name} (${b.id})`, doc, boardId: b.id, icons: glyphsFor(doc, b.id) })),
 );
 cases.forEach((c, i) => (c.id = `c${String(i + 1).padStart(3, '0')}`));
@@ -114,8 +113,10 @@ function writeProject(): void {
     const board = c.doc.pages.flatMap((p) => p.children).find((b) => b.id === c.boardId)! as BoardNode;
     const assets = [...new Set([...main.contents.matchAll(/AssetImage\('([^']+)'\)/g)].map((m) => m[1]!))];
     imports.push(`import 'cases/${c.id}/${main.path}' as ${c.id};`);
+    const width = typeof (board as { width?: unknown }).width === 'number' ? String((board as { width: number }).width) : 'null';
+    const height = typeof board.height === 'number' ? String(board.height) : 'null';
     entries.push(
-      `  ParityCase(${dartStr(c.id)}, ${board.width}, ${typeof board.height === 'number' ? board.height : 'null'}, <String>[${assets.map(dartStr).join(', ')}], () => const ${c.id}.${cls}()),`,
+      `  ParityCase(${dartStr(c.id)}, ${width}, ${height}, <String>[${assets.map(dartStr).join(', ')}], () => const ${c.id}.${cls}()),`,
     );
   }
   const registry = [

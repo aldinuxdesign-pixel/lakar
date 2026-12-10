@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import type { Browser, Page } from 'playwright-core';
 import { SCHEMA_VERSION, type IconGlyph, type ResolvedBoardNode, type ResolvedDocument } from '@lakar/schema';
 import { chromiumInstalled, DEFAULT_BROWSERS_PATH } from '../../../tests/support/browser.ts';
-import { CHROMIUM_ARGS, boardViewport, type FontFaceSource, type RenderResult } from '../src/index.js';
+import { CHROMIUM_ARGS, FREE_ROOT_VIEWPORT_WIDTH, boardViewport, pageRootViewport, type FontFaceSource, type RenderResult } from '../src/index.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const RENDER_DIST = join(HERE, '..', 'dist');
@@ -126,12 +126,16 @@ export async function render(
   opts: { assetBase?: string; icons?: readonly IconGlyph[]; allowGlyphs?: readonly number[] } = {},
 ): Promise<{ result: RenderResult; png: Buffer | undefined }> {
   const board = doc.pages.flatMap((pg) => pg.children).find((b) => b.id === boardId) as ResolvedBoardNode | undefined;
-  if (board) await p.setViewportSize(boardViewport(board));
+  if (board) await p.setViewportSize(pageRootViewport(board));
   const args = [doc, boardId, fonts, opts.assetBase ?? ASSET_BASE, opts.icons ?? ICON_GLYPHS, opts.allowGlyphs ?? []];
   const result = (await p.evaluate(`(${RENDER_IN_PAGE})(${JSON.stringify(args)})`)) as RenderResult;
   if (!result.ok) return { result, png: undefined };
-  // Board hug: viewport = tinggi terukur (sama dengan daemon).
-  if (board && board.height === 'hug') await p.setViewportSize(boardViewport({ width: board.width, height: result.measure.height }));
+  // Board hug / node bebas: viewport = ukuran terukur (sama dengan daemon; lebar node bebas tetap lapang).
+  if (board?.type === 'board' && board.height === 'hug') await p.setViewportSize(boardViewport({ width: board.width, height: result.measure.height }));
+  else if (board && board.type !== 'board') {
+    const w = typeof (board as { width?: unknown }).width === 'number' ? Math.max(FREE_ROOT_VIEWPORT_WIDTH, (board as { width: number }).width, result.measure.width) : Math.max(FREE_ROOT_VIEWPORT_WIDTH, result.measure.width);
+    await p.setViewportSize({ width: Math.ceil(w), height: Math.max(1, Math.ceil(result.measure.height)) });
+  }
   const png = await p.locator(`[data-lakar-id="${boardId}"]`).screenshot({ type: 'png', scale: 'css', animations: 'disabled', caret: 'hide' });
   return { result, png };
 }

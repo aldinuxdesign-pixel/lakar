@@ -63,9 +63,14 @@ export function missingVersions(docs: readonly Pick<CorpusDoc, 'version'>[], lat
   return Array.from({ length: latest }, (_, i) => i + 1).filter((v) => !have.has(v));
 }
 
-/** Semua board di dokumen (lintas halaman), untuk tes render per board. */
-/** Akar halaman semua halaman: board dan node bebas (v20; render me-mount node bebas apa adanya). */
-export function boardsOf(doc: { pages: readonly { name: string; children: readonly { id: string; name: string; type?: string }[] }[] }): { page: string; id: string; name: string }[] {
-  // Node bebas di halaman (v20) bukan board: tidak punya ukuran viewport tetap untuk harness render/check.
+type CorpusRoot = { id: string; name: string; type?: string };
+
+/** Semua akar halaman (board dan node bebas v20), untuk harness render/codegen yang memang me-mount node bebas. */
+export function pageRootsOf(doc: { pages: readonly { name: string; children: readonly CorpusRoot[] }[] }): { page: string; id: string; name: string }[] {
+  return doc.pages.flatMap((p) => p.children.map((b) => ({ page: p.name, id: b.id, name: b.name })));
+}
+
+/** Semua board di dokumen (lintas halaman), untuk harness check/aturan yang memang per-board. */
+export function boardsOf(doc: { pages: readonly { name: string; children: readonly CorpusRoot[] }[] }): { page: string; id: string; name: string }[] {
   return doc.pages.flatMap((p) => p.children.filter((b) => b.type === undefined || b.type === 'board').map((b) => ({ page: p.name, id: b.id, name: b.name })));
 }

@@ -7,12 +7,10 @@ import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { BoardMeasure, IconCatalogPort, MeasureOptions, RenderPort, RenderStatus, ScreenshotOptions, VideoOptions, VideoResult } from '@lakar/ports';
-import { CHROMIUM_ARGS, NODE_ATTR, boardViewport, fontRequests, iconRefs, type FontFaceSource, type RenderResult } from '@lakar/render';
+import { CHROMIUM_ARGS, FREE_ROOT_VIEWPORT_WIDTH, NODE_ATTR, boardViewport, fontRequests, iconRefs, type FontFaceSource, type RenderResult } from '@lakar/render';
 import { ANIMATION_PRESETS, LakarError, errorMessage, findBoard, findRoot, type IconGlyph, type ResolvedDocument } from '@lakar/schema';
 import { boardLike } from './free-nodes.js';
 
-/** Lebar viewport awal render node bebas (v20; pembungkus max-content, lebar ini hanya batas atas teks bungkus). */
-const FREE_VIEWPORT_WIDTH = 1440;
 import { notFound } from './errors.js';
 import { readPngSize } from './png.js';
 import { videoBitrate, videoLeaseTimeoutMs, videoSettings } from './video.js';
@@ -232,7 +230,7 @@ export class ChromiumRenderer implements RenderPort<ResolvedDocument> {
     const board = root ? boardLike(root) : undefined;
     const fonts: FontFaceSource[] = board ? this.#opts.fonts.resolveFaces(fontRequests(board)) : [];
     const icons: IconGlyph[] = board ? iconRefs(board).flatMap((r) => this.#opts.icons.glyph(r.lib, r.icon) ?? []) : [];
-    const freeWidth = root && root.type !== 'board' ? Math.max(FREE_VIEWPORT_WIDTH, typeof (root as { width?: unknown }).width === 'number' ? ((root as { width: number }).width) : 0) : 0;
+    const freeWidth = root && root.type !== 'board' ? Math.max(FREE_ROOT_VIEWPORT_WIDTH, typeof (root as { width?: unknown }).width === 'number' ? ((root as { width: number }).width) : 0) : 0;
     // Viewport = ukuran board SEBELUM mount (stabilitas layout dan golden).
     if (board) await page.setViewportSize(boardViewport(root?.type === 'board' ? board : { width: freeWidth, height: 'hug' }));
     // Fungsi ini berjalan di halaman Chromium (lihat RENDER_PAGE_HTML), bukan di Node.

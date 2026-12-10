@@ -31,7 +31,7 @@ import { parseDocument } from '../packages/core/src/index.ts';
 import { IconCatalog } from '../packages/icons/src/index.ts';
 import { expandInstances, resolveDocument, type ExpandedBoardNode, type IconGlyph, type LakarDocument } from '../packages/schema/src/index.ts';
 import { generateCode, iconRefs, type CodegenFile, type CodegenTarget } from '../packages/codegen/src/index.ts';
-import { boardViewport } from '../packages/render/src/index.ts';
+import { pageRootViewport } from '../packages/render/src/index.ts';
 import {
   addAsset,
   ASSET_BASE,
@@ -250,8 +250,11 @@ async function runCase(c: Case, mutate?: (files: CodegenFile[]) => CodegenFile[]
   const ref = await renderReference(c.doc, c.nodeId, icons);
   const out = generateCode(c.doc, { nodeId: c.nodeId, target: c.target, icons, assetBase: ASSET_BASE, components: c.components });
   const files = mutate ? mutate(out.files) : out.files;
-  // Board hug: viewport awal sama dengan render acuan (tinggi akhir mengikuti isi).
-  const exp = await renderExport(files, c.target, boardViewport(board), c.wrapperStyle);
+  // Akar halaman: viewport awal mengikuti helper render (node bebas hug memakai ruang lapang). Node bebas diekspor
+  // sebagai komponen lepas, jadi harness membungkusnya seperti `mountRootNode` (flex column align-start).
+  const freeRoot = (board as { type?: unknown }).type !== 'board';
+  const wrapper = c.wrapperStyle ?? (freeRoot ? 'display:flex;flex-direction:column;align-items:flex-start' : undefined);
+  const exp = await renderExport(files, c.target, pageRootViewport(board), wrapper);
   return { parity: await parity(c.label, ref, exp, !mutate && !regress.dropFramePadding), warnings: out.warnings.map((w) => `${w.code} ${w.nodeId ?? '-'}`), files: out.files, ref };
 }
 
@@ -284,12 +287,11 @@ const TOKEN_CHANGES = {
   'font.size-hero': { value: 44, modes: { dark: 32 } },
 };
 
-// Hanya board: node bebas di halaman (v20) bisa ber-ukuran hug, tanpa viewport tetap untuk render acuan. Keluaran
-// codegen node bebas dijaga snapshot `v20-free-nodes.*.txt`.
+// Semua akar halaman: board dan node bebas v20. Node bebas hug tidak punya viewport tetap, tetapi render acuan dan
+// ekspor sama-sama diukur sebagai akar lepas (wrapper flex seperti mountRootNode).
 const boardCases: Case[] = docs.flatMap(({ label, doc }) =>
   doc.pages
     .flatMap((p) => p.children)
-    .filter((b) => b.type === 'board')
     .flatMap((b) =>
       TARGETS.flatMap((target) =>
         (hasInstances(doc) ? [true, false] : [true]).map((components) => ({
