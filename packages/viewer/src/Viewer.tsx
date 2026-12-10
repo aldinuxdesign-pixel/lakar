@@ -1441,14 +1441,8 @@ export function Viewer({ slug }: { slug: string }) {
         if (internalClip.current) {
           e.preventDefault();
           pasteContent(internalClip.current, 'lakar');
-          return;
         }
-        // Gambar raster (screenshot, salin gambar dari browser/Finder): unggah lalu jadi layer gambar (paritas Figma).
-        const image = rasterImages([...dt.files])[0];
-        if (image) {
-          e.preventDefault();
-          placeImages([image]);
-        }
+        // Gambar raster ditangani `clipboardPaste` (pilihan `images` → paste daemon kind image).
         return;
       }
       internalClip.current = undefined;
@@ -1495,7 +1489,7 @@ export function Viewer({ slug }: { slug: string }) {
     };
     window.addEventListener('paste', onPaste);
     return () => window.removeEventListener('paste', onPaste);
-  }, [editable, pasteContent, placeImages, setToast]);
+  }, [editable, pasteContent, setToast]);
 
   /** Tujuan sudah diketahui: Image → pemilih file, Icon → pemilih ikon, lainnya langsung disisipkan. */
   const beginInsert = useCallback(

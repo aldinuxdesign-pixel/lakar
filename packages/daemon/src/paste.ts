@@ -140,17 +140,8 @@ function placeRoot(root: Record<string, unknown>, parent: ParentLike, at: { x?: 
  * tidak pernah masuk ke board/frame tujuan: menjadi sibling di halaman (`boardPasteOps`, spec-board-drop-sibling).
  */
 export function lakarPasteOps(node: ImportedNode, parent: ParentLike, doc: LakarDocument, at: { x?: number; y?: number; center?: boolean } = {}): { ops: DocOp[]; rootId: string } {
-  if (hasBoardRoots(node)) {
-    // Paste board ke halaman: sibling board terakhir halaman itu (atau langsung ke halaman bila belum ada board).
-    if (parent.type === 'page') {
-      const page = doc.pages.find((p) => p.id === parent.id)!;
-      const last = [...page.children].reverse().find((c) => c.type === 'board');
-      if (last) return boardPasteOps(node, last.id, doc, at);
-      const root = remapPasted({ ...node, x: at.x ?? (fin(node.x) ? node.x : 0), y: at.y ?? (fin(node.y) ? node.y : 0) }, doc);
-      return { ops: [{ op: 'insert', parentId: parent.id, node: root }], rootId: root.id };
-    }
-    return boardPasteOps(node, parent.id, doc, at);
-  }
+  // Board ke halaman: `boardSlot` memakai halaman sebagai jangkar (titik paste dalam koordinat halaman).
+  if (hasBoardRoots(node)) return boardPasteOps(node, parent.id, doc, at);
   const placed: Record<string, unknown> = { ...node };
   const keep = { x: placed.x, y: placed.y };
   placeRoot(placed, parent, at);
@@ -655,24 +646,6 @@ function imagePagePasteOps(imported: Imported, parent: ParentLike, doc: LakarDoc
   }));
 }
 
-/** Semua node tanpa id mendapat kunci sementara unik sebelum `remapIdsDeep` (khusus pembungkus multi-akar). */
-function ensureTemporaryIds(node: Record<string, unknown>, prefix: string): void {
-  if (typeof node.id !== 'string') node.id = prefix;
-  (node.children as Record<string, unknown>[] | undefined)?.forEach((c, i) => ensureTemporaryIds(c, `${prefix}-${i}`));
-}
-
-/** Paste clipboard internal non-board ke halaman: board pembungkus dan isinya di-remap dalam satu `insert`. */
-function lakarShellPasteOps(body: PasteBody, imported: Imported, parent: ParentLike, doc: LakarDocument, at: PasteAt): { ops: DocOp[]; rootId: string } {
-  const board = shellBoardInput(body, imported, doc, parent.id, at);
-  const content: Record<string, unknown> = structuredClone(imported.node) as Record<string, unknown>;
-  placeShellRoot(content);
-  ensureTemporaryIds(content, 'paste-wrapper');
-  const shell: Record<string, unknown> = { ...board, children: [content] };
-  const root = remapPasted(shell, doc);
-  return { ops: [{ op: 'insert', parentId: parent.id, node: root }], rootId: root.id };
-}
-
-
 function imagePasteOps(nodes: readonly ImportedNode[], parent: ParentLike, at: { x?: number; y?: number; center?: boolean }, size: { width: number; height: number }): DocOp[] {
   const absolute = parent.type === 'board' || (parent.type === 'frame' && (parent.layout ?? 'none') === 'none');
   return nodes.map((node, i) => {
@@ -703,7 +676,8 @@ function buildPasteOps(body: PasteBody, imported: Imported, parent: ParentLike, 
   if (parent.type === 'page' && imported.multiRoot) normalizeMultiRootChildren(imported.node);
   if (body.kind === 'lakar') {
     const deps = keyframePasteOps(imported.node, imported.keyframes, doc);
-    const pasted = parent.type === 'page' && !hasBoardRoots(imported.node) ? lakarShellPasteOps(body, imported, parent, doc, at) : lakarPasteOps(imported.node, parent, doc, at);
+    // Layer non-board ke halaman menjadi node bebas (v20, paritas Figma) lewat `lakarPasteOps`, bukan board pembungkus.
+    const pasted = lakarPasteOps(imported.node, parent, doc, at);
     return { ops: [...deps, ...pasted.ops], rootId: pasted.rootId };
   }
   if (parent.type === 'page') {

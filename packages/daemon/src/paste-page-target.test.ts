@@ -186,25 +186,25 @@ describe('paste parentId halaman (spec-paste-empty-target)', () => {
     }
   });
 
-  it('clipboard internal non-board tanpa target → board pembungkus dalam satu insert ber-ID baru', async () => {
+  it('clipboard internal non-board tanpa target → node bebas di halaman (v20) dalam satu insert ber-ID baru', async () => {
     const t = await setup();
     try {
       const e = await t.createEmpty('Paste Empty Lakar');
       const env = JSON.stringify({ $lakar: 1, nodes: [{ id: 'Frm00001', type: 'frame', name: 'Card', x: 900, y: 700, width: 80, height: 60, children: [{ id: 'Rct00001', type: 'rect', name: 'R', position: 'absolute', x: 8, y: 8, width: 20, height: 10 }] }] });
       const r = await t.post(`/viewer/docs/${e.slug}/paste`, { kind: 'lakar', content: env, parentId: e.page, x: 200, y: 100, center: true });
       expect(r.statusCode, r.body).toBe(200);
-      const board = pageBoard(await t.doc(e.slug), r.json().data.nodeId);
-      expect(board).toMatchObject({ type: 'board', name: 'Card', x: 160, y: 70, width: 80, height: 60 });
-      expect(board.id).not.toBe('Frm00001');
-      expect(board.children[0]).toMatchObject({ type: 'frame', name: 'Card', position: 'absolute', x: 0, y: 0, width: 80, height: 60 });
-      expect(board.children[0].id).not.toBe('Frm00001');
-      expect(board.children[0].children[0].id).not.toBe('Rct00001');
+      // Paritas Figma: layer yang disalin dari kanvas tetap layer bebas, tidak dibungkus board baru.
+      const free = pageBoard(await t.doc(e.slug), r.json().data.nodeId);
+      expect(free).toMatchObject({ type: 'frame', name: 'Card', position: 'absolute', x: 160, y: 70, width: 80, height: 60 });
+      expect(free.id).not.toBe('Frm00001');
+      expect(free.children[0]).toMatchObject({ type: 'rect', name: 'R', position: 'absolute', x: 8, y: 8 });
+      expect(free.children[0].id).not.toBe('Rct00001');
     } finally {
       await t.app.close();
     }
   });
 
-  it('clipboard internal multi-akar flow hug → tinggi board pembungkus menjumlahkan anak kolom', async () => {
+  it('clipboard internal multi-akar → satu frame kolom bebas di halaman berisi semua akar', async () => {
     const t = await setup();
     try {
       const e = await t.createEmpty('Paste Empty Lakar Multi');
@@ -217,9 +217,9 @@ describe('paste parentId halaman (spec-paste-empty-target)', () => {
       });
       const r = await t.post(`/viewer/docs/${e.slug}/paste`, { kind: 'lakar', content: env, parentId: e.page, x: 0, y: 0 });
       expect(r.statusCode, r.body).toBe(200);
-      const board = pageBoard(await t.doc(e.slug), r.json().data.nodeId);
-      expect(board).toMatchObject({ type: 'board', width: 40, height: 30 });
-      expect(board.children[0]).toMatchObject({ type: 'frame', layout: 'column', position: 'absolute', x: 0, y: 0 });
+      const free = pageBoard(await t.doc(e.slug), r.json().data.nodeId);
+      expect(free).toMatchObject({ type: 'frame', layout: 'column', position: 'absolute', x: 0, y: 0 });
+      expect(free.children.map((c: { name: string }) => c.name)).toEqual(['A', 'B']);
     } finally {
       await t.app.close();
     }
