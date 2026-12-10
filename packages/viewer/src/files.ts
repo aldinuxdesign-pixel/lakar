@@ -142,6 +142,17 @@ export function inFolder<T extends { slug: string }>(docs: readonly T[], members
   return docs.filter((d) => memberOf(membership, d.slug) === folder);
 }
 
+/**
+ * Link undangan room untuk dibagikan: `http://127.0.0.1:<port>/app/#/join?server=…&token=…`. Penerima membukanya di
+ * Lakar miliknya sendiri (port default lakard 7466); dialog Join terisi dan query dibersihkan dari riwayat.
+ */
+export const joinLink = (server: string, token: string, port = 7466) => `http://127.0.0.1:${port}/app/#/join?server=${encodeURIComponent(server)}&token=${encodeURIComponent(token)}`;
+
+/** Project bawaan untuk file tanpa folder: semua file selalu berada di sebuah project (folder atau Drafts). */
+export const DRAFTS_NAME = 'Drafts';
+/** Id route halaman project Drafts (`#/files/drafts`); bukan id folder sungguhan. */
+export const DRAFTS_ID = 'drafts';
+
 /** Tautan file untuk Copy link: `http://127.0.0.1:<port>/app/#/d/<slug>`. */
 export const docLink = (port: number, slug: string) => `http://127.0.0.1:${port}/app/${docHash(slug)}`;
 
@@ -149,12 +160,13 @@ export const docLink = (port: number, slug: string) => `http://127.0.0.1:${port}
 export const byName = <T extends { slug: string }>(docs: readonly T[]): T[] => [...docs].sort((a, b) => a.slug.localeCompare(b.slug));
 
 /** Hasil Search sidebar: file yang slug-nya memuat `query` (tanpa peka huruf besar), urutan daftar dipertahankan, ≤ `limit`. Query kosong → []. */
-export function searchDocs<T extends { slug: string }>(docs: readonly T[], query: string, limit = 8): T[] {
+export function searchDocs<T extends { slug: string; name?: string }>(docs: readonly T[], query: string, limit = 8): T[] {
   const q = query.trim().toLowerCase();
   if (!q) return [];
   const out: T[] = [];
   for (const d of docs) {
-    if (!d.slug.toLowerCase().includes(q)) continue;
+    // Cocokkan slug atau nama tampilan (mis. "My Landing" ketemu lewat "landing" maupun "my landing").
+    if (!d.slug.toLowerCase().includes(q) && !d.name?.toLowerCase().includes(q)) continue;
     out.push(d);
     if (out.length >= limit) break;
   }

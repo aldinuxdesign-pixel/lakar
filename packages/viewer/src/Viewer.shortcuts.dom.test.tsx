@@ -34,15 +34,15 @@ describe('Viewer — shortcut paritas Figma (tampilan)', () => {
     await waitFor(() => expect(document.querySelector('.modal.shortcuts')).toBeNull());
   });
 
-  it('Alt+1..3 memilih tab sidebar kiri (paritas Figma); Shift+E bolak-balik Design↔Prototype', async () => {
+  it('Alt+1..2 memilih tab sidebar kiri Page/Assets (paritas Figma); tidak ada tab Comments di kiri', async () => {
     await openViewer();
-    expect(selectedLeftTab()).toBe('Layers');
+    expect(selectedLeftTab()).toBe('Page');
     key('2', { code: 'Digit2', altKey: true });
     await waitFor(() => expect(selectedLeftTab()).toBe('Assets'));
     key('3', { code: 'Digit3', altKey: true });
-    await waitFor(() => expect(selectedLeftTab()).toContain('Comments'));
+    expect(selectedLeftTab()).toBe('Assets');
     key('1', { code: 'Digit1', altKey: true });
-    await waitFor(() => expect(selectedLeftTab()).toBe('Layers'));
+    await waitFor(() => expect(selectedLeftTab()).toBe('Page'));
   });
 
   it('Shift+E bolak-balik tab kanan Design↔Prototype', async () => {

@@ -51,16 +51,49 @@ const SNAPSHOT_FILE = /^r(\d+)\.lakar\.json$/;
 const DOC_SUFFIX = '.lakar.json';
 const HISTORY_SUFFIX = '.history.jsonl';
 const VERSIONS_SUFFIX = '.versions.json';
+/** Sidecar nama tampilan file (case-sensitive, mis. `My Landing`); slug tetap kebab-case huruf kecil. */
+const NAME_SUFFIX = '.name.json';
+/** Panjang maksimum nama tampilan file. */
+export const DOC_NAME_MAX = 120;
 
 const isEnoent = (e: unknown) => (e as NodeJS.ErrnoException)?.code === 'ENOENT';
 
-/** Tag versi bernama (spec-viewer-named-versions): label bebas yang menempel ke satu rev. */
-export type VersionTag = { rev: number; name: string; at: string };
+/** Tag versi bernama (spec-viewer-named-versions): judul (`name`) + deskripsi opsional yang menempel ke satu rev. */
+export type VersionTag = { rev: number; name: string; at: string; description?: string };
 
 const isVersionTag = (v: unknown): v is VersionTag => {
   const t = v as VersionTag;
-  return typeof t === 'object' && t !== null && Number.isInteger(t.rev) && t.rev >= 1 && typeof t.name === 'string' && t.name.length > 0 && typeof t.at === 'string';
+  return (
+    typeof t === 'object' &&
+    t !== null &&
+    Number.isInteger(t.rev) &&
+    t.rev >= 1 &&
+    typeof t.name === 'string' &&
+    t.name.length > 0 &&
+    typeof t.at === 'string' &&
+    (t.description === undefined || typeof t.description === 'string')
+  );
 };
+
+/**
+ * Jeda diam yang menutup satu checkpoint autosave (paritas Figma): revisi terakhir sebelum jeda ≥ ini menjadi versi
+ * autosave di riwayat, dan snapshotnya di-pin dari retensi. Salinan di viewer `history.ts` (`AUTOSAVE_IDLE_MS`).
+ */
+export const AUTOSAVE_IDLE_MS = 30 * 60_000;
+
+/**
+ * Rev checkpoint autosave dari waktu commit (urut bebas): rev yang diikuti jeda ≥ `idleMs` sampai rev berikutnya, atau
+ * rev terakhir bila sudah diam ≥ `idleMs` terhadap `now`.
+ */
+export function autosaveRevs(times: readonly { rev: number; at: number }[], idleMs = AUTOSAVE_IDLE_MS, now = Date.now()): Set<number> {
+  const sorted = [...times].sort((a, b) => a.rev - b.rev);
+  const out = new Set<number>();
+  for (const [i, t] of sorted.entries()) {
+    const next = sorted[i + 1];
+    if ((next ? next.at : now) - t.at >= idleMs) out.add(t.rev);
+  }
+  return out;
+}
 
 const notFoundDoc = (slug: string, archived: boolean) =>
   new LakarError('NOT_FOUND', `dokumen ${slug} tidak ada${archived ? ' di arsip' : ''}`, {
@@ -165,6 +198,31 @@ export class DocStore {
   /** Sidecar versi bernama (spec-viewer-named-versions): `<slug>.versions.json` di docsDir. */
   versionsPath(slug: string): string {
     return join(this.docsDir, `${slug}${VERSIONS_SUFFIX}`);
+  }
+
+  /** Sidecar nama tampilan: `<slug>.name.json` di docsDir (atau arsip). */
+  namePath(slug: string, archived = false): string {
+    return join(archived ? this.archiveDir : this.docsDir, `${slug}${NAME_SUFFIX}`);
+  }
+
+  /** Nama tampilan file (case-sensitive); tidak ada/rusak → undefined (tampilkan slug). */
+  async readName(slug: string, archived = false): Promise<string | undefined> {
+    try {
+      const v = JSON.parse(await readFile(this.namePath(slug, archived), 'utf8')) as { name?: unknown };
+      return typeof v.name === 'string' && v.name.trim() ? v.name.trim().slice(0, DOC_NAME_MAX) : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** Simpan nama tampilan; kosong atau sama dengan slug → sidecar dihapus (slug sudah mewakili nama itu). */
+  async writeName(slug: string, name: string | undefined): Promise<void> {
+    const n = name?.trim().slice(0, DOC_NAME_MAX);
+    if (!n || n === slug) {
+      await rm(this.namePath(slug), { force: true });
+      return;
+    }
+    await this.#writeAtomic(this.namePath(slug), `${JSON.stringify({ name: n })}\n`);
   }
 
   /**
@@ -310,9 +368,20 @@ export class DocStore {
   async #writeSnapshot(slug: string, doc: LakarDocument): Promise<void> {
     const dir = this.snapshotDir(slug);
     await this.#writeAtomic(this.snapshotPath(slug, doc.rev), JSON.stringify(doc), dir);
-    // Rev versi bernama di-pin: tidak masuk retensi jumlah maupun byte (spec-viewer-named-versions).
+    // Rev versi bernama di-pin: tidak masuk retensi jumlah maupun byte (spec-viewer-named-versions). Checkpoint
+    // autosave (jeda diam ≥ AUTOSAVE_IDLE_MS, diukur dari waktu tulis snapshot) juga di-pin supaya tetap bisa dipulihkan.
     const pinned = new Set((await this.readVersions(slug)).map((t) => t.rev));
-    const revs = [...(await this.snapshotRevs(slug))].sort((a, b) => b - a).filter((r) => !pinned.has(r));
+    const all = [...(await this.snapshotRevs(slug))];
+    const times: { rev: number; at: number }[] = [];
+    for (const r of all) {
+      try {
+        times.push({ rev: r, at: (await stat(this.snapshotPath(slug, r))).mtimeMs });
+      } catch (e) {
+        if (!isEnoent(e)) throw e;
+      }
+    }
+    for (const r of autosaveRevs(times)) pinned.add(r);
+    const revs = all.sort((a, b) => b - a).filter((r) => !pinned.has(r));
     const drop = revs.slice(this.#keep);
     let total = 0;
     for (const [i, r] of revs.slice(0, this.#keep).entries()) {
@@ -401,6 +470,7 @@ export class DocStore {
     await rm(join(dir, `${slug}${DOC_SUFFIX}`));
     await rm(join(dir, `${slug}${HISTORY_SUFFIX}`), { force: true });
     await rm(join(dir, `${slug}${VERSIONS_SUFFIX}`), { force: true });
+    await rm(join(dir, `${slug}${NAME_SUFFIX}`), { force: true });
     await rm(this.snapshotDir(slug, archived), { recursive: true, force: true }).catch((e) => this.#log(`lakard: snapshot ${slug} gagal dihapus: ${errorMessage(e)}`));
     await removeTmp(dir, `${slug}${DOC_SUFFIX}`, `${slug}${HISTORY_SUFFIX}`);
     await syncDir(dir).catch(() => {});
@@ -411,6 +481,7 @@ export class DocStore {
     if (await this.exists(slug)) return;
     await rm(this.historyPath(slug), { force: true });
     await rm(this.versionsPath(slug), { force: true });
+    await rm(this.namePath(slug), { force: true });
     await rm(this.snapshotDir(slug), { recursive: true, force: true });
   }
 
@@ -446,9 +517,9 @@ export class DocStore {
    * Tag `rev` dengan `name` (spec-viewer-named-versions): rev yang sama menimpa nama lama (rename).
    * Snapshot rev bertag dikecualikan dari retensi `#writeSnapshot`.
    */
-  async addVersionTag(slug: string, rev: number, name: string): Promise<VersionTag> {
+  async addVersionTag(slug: string, rev: number, name: string, description?: string): Promise<VersionTag> {
     const tags = (await this.readVersions(slug)).filter((t) => t.rev !== rev);
-    const tag: VersionTag = { rev, name, at: new Date().toISOString() };
+    const tag: VersionTag = { rev, name, at: new Date().toISOString(), ...(description ? { description } : {}) };
     tags.push(tag);
     tags.sort((a, b) => b.rev - a.rev);
     await this.writeVersions(slug, tags);
@@ -502,6 +573,11 @@ export class DocStore {
     await rename(fromDoc, toDoc);
     if (hasHistory) await rename(fromHist, toHist);
     if (hasVersions) await rename(fromVers, toVers);
+    // Nama tampilan ikut pindah (archive/unarchive); rename dokumen menulis ulang namanya sendiri sesudah ini.
+    const fromName = join(fromDir, `${from}${NAME_SUFFIX}`);
+    const toName = join(toDir, `${to}${NAME_SUFFIX}`);
+    if (await isFile(fromName)) await rename(fromName, toName);
+    else await rm(toName, { force: true });
     await this.#moveSnapshots(fromDir, from, toDir, to);
     await syncDir(toDir).catch(() => {});
     if (toDir !== fromDir) await syncDir(fromDir).catch(() => {});

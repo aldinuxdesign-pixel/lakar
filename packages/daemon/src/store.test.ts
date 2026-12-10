@@ -2,13 +2,13 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { spawn } from 'node:child_process';
 import { existsSync, readdirSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createDocument } from '@lakar/core';
 import { SCHEMA_VERSION, type BoardNode, type HistoryEntry, type LakarDocument } from '@lakar/schema';
-import { DocStore, SNAPSHOT_MAX_BYTES } from './store.js';
+import { AUTOSAVE_IDLE_MS, autosaveRevs, DocStore, SNAPSHOT_MAX_BYTES } from './store.js';
 
 const STORE_DIST = fileURLToPath(new URL('../dist/store.js', import.meta.url));
 
@@ -41,6 +41,34 @@ describe('DocStore retensi snapshot per byte', () => {
     const both = new DocStore(join(root, 'both'), { snapshotKeep: 2 });
     for (let rev = 1; rev <= 4; rev++) await both.commit('d', withRev(base, rev), entry(rev));
     expect([...(await both.snapshotRevs('d'))].sort()).toEqual([3, 4]);
+  });
+});
+
+describe('Checkpoint autosave (jeda diam 30 menit, paritas Figma)', () => {
+  it('autosaveRevs: rev yang diikuti jeda ≥ idle, plus rev terakhir bila sudah diam ≥ idle', () => {
+    expect(AUTOSAVE_IDLE_MS).toBe(30 * 60_000);
+    const min = 60_000;
+    const times = [
+      { rev: 3, at: 70 * min },
+      { rev: 1, at: 0 },
+      { rev: 2, at: 5 * min },
+      { rev: 4, at: 72 * min },
+    ];
+    // rev 2 → rev 3 berjarak 65 menit; rev 4 terakhir: diam 28 menit (belum) lalu 40 menit (sudah).
+    expect([...autosaveRevs(times, AUTOSAVE_IDLE_MS, 100 * min)].sort()).toEqual([2]);
+    expect([...autosaveRevs(times, AUTOSAVE_IDLE_MS, 112 * min)].sort()).toEqual([2, 4]);
+    expect([...autosaveRevs([], AUTOSAVE_IDLE_MS, 0)]).toEqual([]);
+  });
+
+  it('snapshot checkpoint autosave lolos retensi snapshotKeep', async () => {
+    const store = new DocStore(join(root, 'autosave'), { snapshotKeep: 2 });
+    const base = createDocument();
+    for (let rev = 1; rev <= 2; rev++) await store.commit('d', withRev(base, rev), entry(rev));
+    // Rev 1–2 ditulis "dua jam lalu" (mtime snapshot), lalu sesi baru: rev 2 jadi checkpoint autosave.
+    const old = new Date(Date.now() - 2 * 3_600_000);
+    for (const rev of [1, 2]) await utimes(store.snapshotPath('d', rev), old, old);
+    for (let rev = 3; rev <= 5; rev++) await store.commit('d', withRev(base, rev), entry(rev));
+    expect([...(await store.snapshotRevs('d'))].sort()).toEqual([2, 4, 5]);
   });
 });
 
