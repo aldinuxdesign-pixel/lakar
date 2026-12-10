@@ -82,8 +82,13 @@ export const sameCam = (a: { x: number; y: number; z: number }, b: { x: number; 
  * Peer yang sedang Spotlight (selain diri sendiri). Beberapa sekaligus → yang paling awal di daftar peer
  * (urutan join) menang, supaya semua klien sepakat tanpa koordinasi.
  */
-export function spotlightPeer(peerIds: readonly string[], presence: Readonly<Record<string, unknown>>, self: string | undefined): string | undefined {
-  return peerIds.find((id) => id !== self && parsePresence(presence[id]).spotlight === true);
+export function spotlightPeer(
+  peerIds: readonly string[],
+  presence: Readonly<Record<string, unknown>>,
+  self: string | undefined,
+  access?: Readonly<Record<string, 'edit' | 'view' | undefined>>,
+): string | undefined {
+  return peerIds.find((id) => id !== self && access?.[id] !== 'view' && parsePresence(presence[id]).spotlight === true);
 }
 
 /** Pemilik lock satu node: peer lain yang sedang mengedit node itu (lock advisory sync server, TTL pendek). */

@@ -261,6 +261,7 @@ export function registerViewerRoutes(app: FastifyInstance, { docs, store, sessio
       const doc = rooms?.doc(r.slug);
       out.push({
         slug: r.slug,
+        name: r.name,
         rev: r.rev,
         updatedAt: r.updatedAt,
         boardCount: doc?.pages.reduce((n, p) => n + p.children.filter((c) => c.type === 'board').length, 0) ?? 0,

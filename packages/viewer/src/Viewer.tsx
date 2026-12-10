@@ -535,10 +535,14 @@ export function Viewer({ slug }: { slug: string }) {
   const fileName = useDocName(slug);
   // ⌥⌘S (paritas Figma "Save to version history"): buka tab History lalu dialog Save version.
   const [saveVersionRequest, setSaveVersionRequest] = useState<number | undefined>(undefined);
+  // `useRoomPeers` dideklarasikan lebih bawah; ref membuat handler keyboard tetap membaca status room terkini.
+  const roomJoinedRef = useRef(false);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (!(e.metaKey || e.ctrlKey) || !e.altKey || e.shiftKey || e.code !== 'KeyS') return;
-      if (document.querySelector('.modal-scrim')) return;
+      // Simpan versi hanya ada untuk file lokal online; jangan menelan shortcut saat mengetik atau saat
+      // menu/layer modal lain sedang terbuka.
+      if (typingTarget(e) || preview || offline || roomJoinedRef.current || document.querySelector('.modal-scrim, .menu-layer')) return;
       e.preventDefault();
       setTab('history');
       setSheet((s) => (s === 'collapsed' ? 'half' : s));
@@ -546,7 +550,7 @@ export function Viewer({ slug }: { slug: string }) {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  }, [offline, preview]);
   const tabBeforeComments = useRef<Tab>('design');
   useEffect(() => {
     if (commentMode) {
@@ -1018,6 +1022,7 @@ export function Viewer({ slug }: { slug: string }) {
 
   // Peer room `@lakar/sync` (collab story 5): `joined` = dokumen ini memang room (slug `room-*` lokal → false).
   const room = useRoomPeers(slug);
+  roomJoinedRef.current = room.joined;
   const roomPeers = useMemo(() => peerViews(room), [room]);
   /** Akses kita di room ini (undefined = bukan room). */
   const selfAccess = room.joined ? room.peers.find((p) => p.peerId === room.self)?.access : undefined;
@@ -1134,7 +1139,9 @@ export function Viewer({ slug }: { slug: string }) {
   // Kamera digerakkan sendiri → berhenti; spotlight yang dihentikan tidak menarik lagi sampai peer itu mematikannya.
   const [following, setFollowing] = useState<{ peerId: string; spotlight: boolean } | undefined>(undefined);
   const dismissedSpot = useRef<string | undefined>(undefined);
-  const spot = room.joined && !spotlighting ? spotlightPeer(roomPeers.map((p) => p.peerId), room.presence, room.self) : undefined;
+  // Pertahanan klien: peer yang diiklankan view-only tidak boleh memulai Spotlight untuk editor
+  // (filter otoritatif di sisi server adalah pekerjaan cloud paralel). Akses tak dikenal → perilaku lama.
+  const spot = room.joined && !spotlighting ? spotlightPeer(roomPeers.map((p) => p.peerId), room.presence, room.self, Object.fromEntries(roomPeers.map((p) => [p.peerId, p.access]))) : undefined;
   useEffect(() => {
     if (!spot) {
       dismissedSpot.current = undefined;
@@ -2940,16 +2947,18 @@ export function Viewer({ slug }: { slug: string }) {
                 <span className="peer-followers-count">{followers.length}</span>
               </span>
             )}
-            <button
-              type="button"
-              className={`peer-spotlight${spotlighting ? ' on' : ''}`}
-              aria-pressed={spotlighting}
-              title={spotlighting ? 'Stop spotlight' : 'Spotlight me: ask everyone to follow your view'}
-              onClick={() => setSpotlighting((v) => !v)}
-            >
-              <Icon name="radio" size={14} />
-              {spotlighting && <span>Spotlighting</span>}
-            </button>
+            {!viewOnly && (
+              <button
+                type="button"
+                className={`peer-spotlight${spotlighting ? ' on' : ''}`}
+                aria-pressed={spotlighting}
+                title={spotlighting ? 'Stop spotlight' : 'Spotlight me: ask everyone to follow your view'}
+                onClick={() => setSpotlighting((v) => !v)}
+              >
+                <Icon name="radio" size={14} />
+                {spotlighting && <span>Spotlighting</span>}
+              </button>
+            )}
             {peerListOpen && (
               <PeerList
                 peers={roomPeers}

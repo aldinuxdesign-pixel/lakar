@@ -493,7 +493,7 @@ export function Dashboard({
   }, [archivedPage, archive, filesPage, docs, folderState, membership, currentFolder, projectsRoot, draftsPage]);
   const shown = useMemo(() => {
     const q = query.trim().toLowerCase();
-    const hit = (list ?? []).filter((d) => d.slug.toLowerCase().includes(q));
+    const hit = (list ?? []).filter((d) => displayName(d).toLowerCase().includes(q) || d.slug.toLowerCase().includes(q));
     return filesPage ? sortDocs(hit, sort) : hit;
   }, [list, query, filesPage, sort]);
   /** Jumlah file aktif per folder (meta Folder Item). */

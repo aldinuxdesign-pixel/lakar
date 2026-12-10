@@ -19,6 +19,7 @@ describe('CollabShareDialog', () => {
     renderUi(<CollabShareDialog slug="my-file" isRoom={false} people={[]} onTab={vi.fn()} onClose={vi.fn()} />);
     fireEvent.change(screen.getByLabelText('Link access'), { target: { value: 'view' } });
     expect(screen.getByText(/without editing/)).toBeInTheDocument();
+    expect(screen.getByText(/Rooms don’t keep version history yet/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Create link' }));
     await waitFor(() => expect(location.hash).toBe('#/d/room-abc123'));
     expect(dom().daemon.find('POST', '/viewer/rooms/create')[0]?.body).toEqual({ slug: 'my-file' });

@@ -71,6 +71,8 @@ describe('spotlightPeer', () => {
     expect(spotlightPeer(['c', 'b', 'a'], presence, undefined)).toBe('b');
     expect(spotlightPeer(['b', 'a'], presence, 'b')).toBe('a');
     expect(spotlightPeer(['c'], presence, undefined)).toBeUndefined();
+    expect(spotlightPeer(['b', 'a'], presence, undefined, { b: 'view' })).toBe('a');
+    expect(spotlightPeer(['b'], presence, undefined, { b: 'view' })).toBeUndefined();
   });
 });
 

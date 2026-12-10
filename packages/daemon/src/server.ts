@@ -1179,7 +1179,7 @@ export function buildServer({
   // Share-link snapshot v1 (spec-collab-cloud story 1): upload doc + PNG per board ke @lakar/api.
   registerShareRoutes(app, shareOpts);
   // Share kolaborasi live (tombol Share): file lokal → room @lakar/sync, link undangan edit/view.
-  registerRoomShareRoutes(app, { docs, store, rooms, session: cloudSession, activity });
+  registerRoomShareRoutes(app, { docs, store, rooms, session: cloudSession, activity, dataDir: config.dataDir });
   registerVisualDiffRoutes(app, { docs, store, render, activeDoc, assertIcons, rooms });
   registerCodeExportRoutes(app, { docs, sessions, icons, rooms, bundle: { dataDir: config.dataDir, fonts } });
   registerConnectionRoutes(app, {

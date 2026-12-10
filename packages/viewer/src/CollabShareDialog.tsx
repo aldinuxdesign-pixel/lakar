@@ -186,7 +186,7 @@ export function CollabShareDialog({
             </span>
             <div className="collab-intro-text">
               <strong>Work on this file together, live</strong>
-              <span>Lakar copies this file to a shared room. Everyone with the link sees changes, cursors and selections as they happen. Your local file stays as it is.</span>
+              <span>Lakar copies this file to a shared room. Everyone with the link sees changes, cursors and selections as they happen. Your local file stays as it is. Rooms don’t keep version history yet — save important versions before sharing.</span>
             </div>
           </div>
           {accessPicker}

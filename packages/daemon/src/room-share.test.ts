@@ -2,7 +2,7 @@
 // room di sync server + join token edit) dan `GET /viewer/rooms/:slug/share` (token edit/view per akses). Sync server
 // tiruan melayani HTTP `/api/rooms` dan WS `/room/:token` di satu port, mengikuti protokol yang dicerminkan room-client.
 import { createServer, type IncomingMessage, type Server } from 'node:http';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -28,12 +28,21 @@ describe('syncBase', () => {
   });
 });
 
-type Mock = { base: string; created: { auth: string | undefined; body: { title?: string; doc?: { schemaVersion?: number } } }[]; close: () => Promise<void> };
+type Mock = {
+  base: string;
+  created: { auth: string | undefined; body: { title?: string; doc?: { schemaVersion?: number } } }[];
+  meta: string[];
+  deleted: string[];
+  closeBadToken: boolean;
+  deleteStatus: number;
+  close: () => Promise<void>;
+};
 
 /** Sync server tiruan: create mengembalikan token edit/view; meta hanya untuk Bearer `owner-key`; WS memberi akses sesuai token. */
 async function mockSync(): Promise<Mock> {
   const docs = new Map<string, unknown>();
   const created: Mock['created'] = [];
+  const out = { meta: [] as string[], deleted: [] as string[], closeBadToken: false, deleteStatus: 200 };
   const read = (req: IncomingMessage) => new Promise<string>((r) => {
     let s = '';
     req.on('data', (c) => (s += c));
@@ -53,14 +62,23 @@ async function mockSync(): Promise<Mock> {
     }
     const meta = /^\/api\/rooms\/([^/]+)$/.exec(req.url ?? '');
     if (req.method === 'GET' && meta) {
+      out.meta.push(meta[1]!);
       if (req.headers.authorization !== 'Bearer owner-key') return send(403, { ok: false, error: { code: 'FORBIDDEN', message: 'bukan pemilik' } });
       return send(200, { ok: true, data: { token: meta[1], viewToken: 'view-tok-5678', title: 't' } });
+    }
+    if (req.method === 'DELETE' && meta) {
+      out.deleted.push(meta[1]!);
+      return send(out.deleteStatus, out.deleteStatus === 200 ? { ok: true, data: { archived: true } } : { ok: false, error: { code: 'EXEC_ERROR', message: 'arsip gagal' } });
     }
     send(404, { ok: false, error: { code: 'NOT_FOUND', message: 'route' } });
   });
   const wss = new WebSocketServer({ server });
   wss.on('connection', (ws, req) => {
     const token = decodeURIComponent(/\/room\/([^?]+)/.exec(req.url ?? '')?.[1] ?? '');
+    if (out.closeBadToken) {
+      ws.close(4001, 'bad token');
+      return;
+    }
     const doc = docs.get('edit-tok-1234');
     const access = token === 'view-tok-5678' ? 'view' : 'edit';
     ws.send(JSON.stringify({ type: 'welcome', peerId: 'me', rev: 0, doc, peers: [{ peerId: 'me', name: 'Me', kind: 'human', access }] }));
@@ -70,6 +88,12 @@ async function mockSync(): Promise<Mock> {
   return {
     base: `http://127.0.0.1:${port}`,
     created,
+    meta: out.meta,
+    deleted: out.deleted,
+    get closeBadToken() { return out.closeBadToken; },
+    set closeBadToken(v: boolean) { out.closeBadToken = v; },
+    get deleteStatus() { return out.deleteStatus; },
+    set deleteStatus(v: number) { out.deleteStatus = v; },
     close: () =>
       new Promise((r) => {
         for (const c of wss.clients) c.terminate();
@@ -103,7 +127,7 @@ async function setup() {
   });
   const created = await app.inject({ method: 'POST', url: '/viewer/docs', payload: { name: 'Team file' } });
   expect(created.statusCode, created.body).toBe(200);
-  return { app, sync, slug: created.json().data.slug as string };
+  return { app, sync, dataDir, slug: created.json().data.slug as string };
 }
 
 describe('POST /viewer/rooms/create', () => {
@@ -116,8 +140,10 @@ describe('POST /viewer/rooms/create', () => {
     expect(data).toMatchObject({ access: 'edit', editToken: 'edit-tok-1234', viewToken: 'view-tok-5678', server: t.sync.base.replace('http', 'ws') });
     expect(data.slug).toMatch(/^room-/);
     expect(t.sync.created).toHaveLength(1);
-    expect(t.sync.created[0]).toMatchObject({ auth: 'Bearer admin-key', body: { title: t.slug } });
+    expect(t.sync.created[0]).toMatchObject({ auth: 'Bearer admin-key', body: { title: 'Team file' } });
     expect(t.sync.created[0]!.body.doc?.schemaVersion).toBeTypeOf('number');
+    const listed = await t.app.inject({ method: 'GET', url: '/viewer/docs' });
+    expect(listed.json().data.docs.find((d: { slug: string }) => d.slug === data.slug)).toMatchObject({ remote: true, name: 'Team file' });
     // Room baru langsung bisa diminta link-nya (viewToken diingat tanpa bertanya ke server).
     const share = await t.app.inject({ method: 'GET', url: `/viewer/rooms/${data.slug}/share` });
     expect(share.json().data).toMatchObject({ access: 'edit', editToken: 'edit-tok-1234', viewToken: 'view-tok-5678' });
@@ -144,6 +170,39 @@ describe('POST /viewer/rooms/create', () => {
     const t = await setup();
     const r = await t.app.inject({ method: 'POST', url: '/viewer/rooms/create', payload: { slug: 'nope-file' } });
     expect(r.statusCode).toBe(404);
+  });
+
+  it('persists the created token before join, reuses it on retry, and cleans it after success', async () => {
+    const t = await setup();
+    vi.stubEnv('LAKAR_CLOUD_KEY', 'admin-key');
+    t.sync.closeBadToken = true;
+    t.sync.deleteStatus = 500;
+    const first = await t.app.inject({ method: 'POST', url: '/viewer/rooms/create', payload: { slug: t.slug } });
+    expect(first.statusCode).not.toBe(200);
+    expect(t.sync.created).toHaveLength(1);
+    expect(t.sync.deleted).toEqual(['edit-tok-1234']);
+    const state = JSON.parse(await readFile(join(t.dataDir, 'room-creates.json'), 'utf8')) as { pending: { token: string; viewToken?: string; slug: string }[] };
+    expect(state.pending).toMatchObject([{ slug: t.slug, token: 'edit-tok-1234', viewToken: 'view-tok-5678' }]);
+
+    t.sync.closeBadToken = false;
+    const retry = await t.app.inject({ method: 'POST', url: '/viewer/rooms/create', payload: { slug: t.slug } });
+    expect(retry.statusCode, retry.body).toBe(200);
+    expect(retry.json().data).toMatchObject({ access: 'edit', editToken: 'edit-tok-1234', viewToken: 'view-tok-5678' });
+    // Retry memakai token pending; tidak ada room baru yang menumpuk di server.
+    expect(t.sync.created).toHaveLength(1);
+    const after = JSON.parse(await readFile(join(t.dataDir, 'room-creates.json'), 'utf8')) as { pending: unknown[] };
+    expect(after.pending).toEqual([]);
+  });
+
+  it('archives the empty room when join fails and the server allows cleanup', async () => {
+    const t = await setup();
+    vi.stubEnv('LAKAR_CLOUD_KEY', 'admin-key');
+    t.sync.closeBadToken = true;
+    const r = await t.app.inject({ method: 'POST', url: '/viewer/rooms/create', payload: { slug: t.slug } });
+    expect(r.statusCode).not.toBe(200);
+    expect(t.sync.deleted).toEqual(['edit-tok-1234']);
+    const after = JSON.parse(await readFile(join(t.dataDir, 'room-creates.json'), 'utf8')) as { pending: unknown[] };
+    expect(after.pending).toEqual([]);
   });
 });
 
@@ -173,6 +232,27 @@ describe('GET /viewer/rooms/:slug/share', () => {
     vi.stubEnv('LAKAR_CLOUD_KEY', 'owner-key');
     const owner = await other.inject({ method: 'GET', url: `/viewer/rooms/${slug}/share` });
     expect(owner.json().data).toMatchObject({ editToken: 'edit-tok-1234', viewToken: 'view-tok-5678' });
+  });
+
+  it('reads share metadata only from the server the room was joined from', async () => {
+    const t = await setup();
+    vi.stubEnv('LAKAR_CLOUD_KEY', 'admin-key');
+    await t.app.inject({ method: 'POST', url: '/viewer/rooms/create', payload: { slug: t.slug } });
+    const wrong = await mockSync();
+    cleanup.unshift(() => wrong.close());
+    const other = buildServer({ config: { ...baseConfig, port: 0, dataDir: await mkdtemp(join(root, 'data-')) }, render: fakeRender }).app;
+    cleanup.unshift(() => other.close());
+    const joined = await other.inject({ method: 'POST', url: '/viewer/rooms/join', payload: { server: t.sync.base, token: 'edit-tok-1234' } });
+    expect(joined.statusCode, joined.body).toBe(200);
+    // Config daemon diarahkan ke host lain setelah join: metadata room tetap harus dibaca dari server asalnya.
+    vi.stubEnv('LAKAR_SYNC_URL', wrong.base);
+    vi.stubEnv('LAKAR_CLOUD_KEY', 'owner-key');
+    const slug = joined.json().data.slug as string;
+    const share = await other.inject({ method: 'GET', url: `/viewer/rooms/${slug}/share` });
+    expect(share.statusCode, share.body).toBe(200);
+    expect(share.json().data).toMatchObject({ server: t.sync.base.replace('http', 'ws'), editToken: 'edit-tok-1234', viewToken: 'view-tok-5678' });
+    expect(t.sync.meta).toEqual(['edit-tok-1234']);
+    expect(wrong.meta).toEqual([]);
   });
 
   it('404s for a slug that is not a joined room', async () => {

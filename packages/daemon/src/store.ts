@@ -27,6 +27,8 @@ export type DocStoreOptions = {
   snapshotKeep?: number;
   /** Batas total byte snapshot per dokumen (default `SNAPSHOT_MAX_BYTES`). */
   snapshotMaxBytes?: number;
+  /** Maksimum pin checkpoint autosave per dokumen (default `AUTOSAVE_PIN_KEEP`). */
+  autosavePinKeep?: number;
   /**
    * Ganti direktori dokumen (default `<dataDir>/docs`). Dipakai transport file (`lakar --file`): store
    * menunjuk langsung ke direktori tempat `.lakar.json` berada, apa pun nama induknya.
@@ -45,6 +47,8 @@ export type DocStoreOptions = {
 export const SNAPSHOT_KEEP = 200;
 /** Retensi snapshot: total byte folder snapshot per dokumen (200 MB). */
 export const SNAPSHOT_MAX_BYTES = 200 * 1024 * 1024;
+/** Pin checkpoint autosave per dokumen (FIFO; pin versi bernama tidak pernah dievict). 50 checkpoint ≈ 25 jam kerja yang dipisah jeda 30 menit. */
+export const AUTOSAVE_PIN_KEEP = 50;
 const SNAPSHOTS_DIR = '.snapshots';
 const SNAPSHOT_FILE = /^r(\d+)\.lakar\.json$/;
 
@@ -176,6 +180,7 @@ export class DocStore {
   readonly #log: (message: string) => void;
   readonly #keep: number;
   readonly #maxBytes: number;
+  readonly #autosavePinKeep: number;
   readonly #docFile: string | undefined;
 
   constructor(dataDir: string, opts: DocStoreOptions = {}) {
@@ -184,6 +189,7 @@ export class DocStore {
     this.#log = opts.log ?? ((m) => console.warn(m));
     this.#keep = Math.max(1, opts.snapshotKeep ?? SNAPSHOT_KEEP);
     this.#maxBytes = Math.max(0, opts.snapshotMaxBytes ?? SNAPSHOT_MAX_BYTES);
+    this.#autosavePinKeep = Math.max(1, opts.autosavePinKeep ?? AUTOSAVE_PIN_KEEP);
     this.#docFile = opts.docFile;
   }
 
@@ -368,23 +374,29 @@ export class DocStore {
   async #writeSnapshot(slug: string, doc: LakarDocument): Promise<void> {
     const dir = this.snapshotDir(slug);
     await this.#writeAtomic(this.snapshotPath(slug, doc.rev), JSON.stringify(doc), dir);
-    // Rev versi bernama di-pin: tidak masuk retensi jumlah maupun byte (spec-viewer-named-versions). Checkpoint
-    // autosave (jeda diam ≥ AUTOSAVE_IDLE_MS, diukur dari waktu tulis snapshot) juga di-pin supaya tetap bisa dipulihkan.
-    const pinned = new Set((await this.readVersions(slug)).map((t) => t.rev));
-    const all = [...(await this.snapshotRevs(slug))];
+    // Pin versi bernama bersifat user-explicit: tidak masuk retensi jumlah maupun byte dan tidak pernah dievict.
+    // Pin checkpoint autosave dibatasi FIFO (`#autosavePinKeep` terbaru) dan tetap memakan anggaran byte bersama
+    // snapshot biasa — checkpoint idle tidak boleh menumpuk dokumen penuh tanpa batas. Snapshot terbaru selalu disimpan.
+    const namedPinned = new Set((await this.readVersions(slug)).map((t) => t.rev));
+    const allDesc = [...(await this.snapshotRevs(slug))].sort((a, b) => b - a);
     const times: { rev: number; at: number }[] = [];
-    for (const r of all) {
+    for (const r of allDesc) {
       try {
         times.push({ rev: r, at: (await stat(this.snapshotPath(slug, r))).mtimeMs });
       } catch (e) {
         if (!isEnoent(e)) throw e;
       }
     }
-    for (const r of autosaveRevs(times)) pinned.add(r);
-    const revs = all.sort((a, b) => b - a).filter((r) => !pinned.has(r));
-    const drop = revs.slice(this.#keep);
+    const autoCandidates = [...autosaveRevs(times)].filter((r) => !namedPinned.has(r)).sort((a, b) => b - a);
+    const autoPinned = new Set(autoCandidates.slice(0, this.#autosavePinKeep));
+    const revs = allDesc.filter((r) => !namedPinned.has(r) && !autoPinned.has(r));
+    const drop = new Set(revs.slice(this.#keep));
+    const newest = allDesc[0];
     let total = 0;
-    for (const [i, r] of revs.slice(0, this.#keep).entries()) {
+    for (const r of allDesc) {
+      // Versi bernama dikecualikan dari anggaran byte (janji eksplisit pengguna); snapshot yang sudah
+      // terbuang oleh retensi jumlah tidak dihitung lagi.
+      if (namedPinned.has(r) || drop.has(r)) continue;
       let size: number;
       try {
         size = (await stat(this.snapshotPath(slug, r))).size;
@@ -392,10 +404,16 @@ export class DocStore {
         if (isEnoent(e)) continue;
         throw e;
       }
-      total += size;
-      if (i > 0 && total > this.#maxBytes) drop.push(r);
+      if (r === newest) {
+        total += size;
+        continue;
+      }
+      // Anggaran byte dihitung dari byte yang benar-benar dipertahankan. Kandidat yang tidak muat dibuang
+      // tanpa menambah total, sehingga snapshot lama yang kecil masih boleh bertahan di samping snapshot baru.
+      if (total + size > this.#maxBytes) drop.add(r);
+      else total += size;
     }
-    await Promise.all(drop.map((r) => rm(this.snapshotPath(slug, r), { force: true })));
+    await Promise.all([...drop].map((r) => rm(this.snapshotPath(slug, r), { force: true })));
   }
 
   /** Pindahkan folder snapshot (best-effort): folder target yatim dibuang dulu; gagal hanya dicatat. */
