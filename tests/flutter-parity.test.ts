@@ -128,7 +128,7 @@ function writeProject(): void {
     'class ParityCase {',
     '  const ParityCase(this.name, this.width, this.height, this.assets, this.build);',
     '  final String name;',
-    '  final double width;',
+    '  final double? width;',
     '  final double? height;',
     '  final List<String> assets;',
     '  final Widget Function() build;',
