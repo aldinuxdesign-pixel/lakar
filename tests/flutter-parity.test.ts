@@ -67,8 +67,13 @@ function glyphsFor(doc: LakarDocument, nodeId: string): IconGlyph[] {
   return catalog.glyphs([...refs.values()]);
 }
 
+// Hanya board: `ParityCase` butuh lebar tetap, sedangkan node bebas di halaman (v20) bisa ber-lebar hug. Keluaran
+// Flutter node bebas dijaga snapshot codegen `v20-free-nodes.flutter.txt`.
 const cases: Case[] = docs.flatMap(({ label, doc }) =>
-  doc.pages.flatMap((p) => p.children).map((b) => ({ id: '', label: `${label} ${b.name} (${b.id})`, doc, boardId: b.id, icons: glyphsFor(doc, b.id) })),
+  doc.pages
+    .flatMap((p) => p.children)
+    .filter((b) => b.type === 'board')
+    .map((b) => ({ id: '', label: `${label} ${b.name} (${b.id})`, doc, boardId: b.id, icons: glyphsFor(doc, b.id) })),
 );
 cases.forEach((c, i) => (c.id = `c${String(i + 1).padStart(3, '0')}`));
 

@@ -284,9 +284,12 @@ const TOKEN_CHANGES = {
   'font.size-hero': { value: 44, modes: { dark: 32 } },
 };
 
+// Hanya board: node bebas di halaman (v20) bisa ber-ukuran hug, tanpa viewport tetap untuk render acuan. Keluaran
+// codegen node bebas dijaga snapshot `v20-free-nodes.*.txt`.
 const boardCases: Case[] = docs.flatMap(({ label, doc }) =>
   doc.pages
     .flatMap((p) => p.children)
+    .filter((b) => b.type === 'board')
     .flatMap((b) =>
       TARGETS.flatMap((target) =>
         (hasInstances(doc) ? [true, false] : [true]).map((components) => ({
